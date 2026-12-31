@@ -1,0 +1,64 @@
+# ===== Render deployment config =====
+# SecuCall on Render: a single Docker web service that serves the frontend,
+# REST API, and QUIC/WebTransport media relay.
+#
+# QUIC requires UDP — Render supports UDP on web services. The service
+# listens on 443 (TCP + UDP). The frontend is built into the Docker image
+# (see backend/Dockerfile) and served by the backend at "/".
+#
+# Deploy: connect this repo to Render, and Render reads render.yaml.
+# Set the required env vars (SECUCALL_DB_ENC_KEY, COOKIE_SIGN_KEY) in the
+# Render dashboard or via a .env file.
+
+services:
+  - type: web
+    name: secucall
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    # Render auto-provisions TLS for the TCP 443 listener. For QUIC, Render
+    # provides a UDP endpoint on the same port.
+    ports:
+      - port: 443
+        protocol: tcp
+      - port: 443
+        protocol: udp
+    envVars:
+      - key: SECUCALL_BIND
+        value: 0.0.0.0
+      - key: SECUCALL_PORT
+        value: 443
+      - key: SECUCALL_DOMAIN
+        generateValue: true
+      - key: SECUCALL_ORIGIN
+        generateValue: true
+      - key: SECUCALL_STATIC_DIR
+        value: /app/static
+      - key: SECUCALL_DB_PATH
+        value: /app/data/secucall.db
+      # REQUIRED: generate with `openssl rand -hex 32`
+      - key: SECUCALL_DB_ENC_KEY
+        sync: false
+      - key: COOKIE_SIGN_KEY
+        sync: false
+      - key: SECUCALL_COOKIE_SAMESITE
+        value: Strict
+      # SMTP (for OTP + email verification)
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: 587
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        value: no-reply@secucall.app
+      - key: SMTP_TLS
+        value: true
+      - key: LOG_LEVEL
+        value: info
+    disk:
+      name: secucall-data
+      mountPath: /app/data
+      sizeGB: 1

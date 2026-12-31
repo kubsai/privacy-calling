@@ -1,0 +1,27 @@
+# ===== Cloudflare Pages deployment =====
+# SecuCall on Cloudflare: Pages serves the static frontend (built by Vite).
+#
+# IMPORTANT — QUIC limitation:
+# Cloudflare Pages and Workers (V8 isolates) do NOT support UDP/QUIC.
+# The QUIC/WebTransport media relay MUST run on a separate QUIC-capable
+# server (a VPS, Render web service, or Cloudflare Spectrum app).
+#
+# This config deploys ONLY the frontend to Cloudflare Pages. The frontend
+# then connects to the backend via VITE_API_URL (set in the Pages env
+# vars to your backend's public URL, e.g. https://api.secucall.app).
+#
+# The backend must be deployed separately (see deploy/render.yaml or
+# backend/Dockerfile) and configured with:
+#   SECUCALL_CORS_ORIGIN = <your Cloudflare Pages URL>
+#   SECUCALL_COOKIE_SAMESITE = None
+#
+# To deploy:
+#   1. Build the frontend:  cd frontend && npm run build
+#   2. Deploy to Pages:    npx wrangler pages deploy frontend/dist
+#   3. Set VITE_API_URL in the Pages environment to your backend URL.
+
+name = "secucall-frontend"
+compatibility_date = "2025-01-01"
+
+# Pages serves static files from the output directory.
+pages_build_output_dir = "../frontend/dist"

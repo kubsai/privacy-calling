@@ -1,0 +1,250 @@
+// Status page — signalling/monitoring only.
+//
+// Shows: database live status, server live status, and auto-created
+// incident/issue tracking. NO sensitive data (no user IDs, emails,
+// call tokens, or media) is ever exposed. This is purely a health and
+// observability page.
+
+import { useState, useEffect, useCallback } from 'react';
+import { status as statusApi } from '../lib/api';
+
+function formatUptime(seconds) {
+  if (seconds == null) return '—';
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatTime(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(ts * 1000).toLocaleString();
+  } catch {
+    return '—';
+  }
+}
+
+const severityColor = {
+  info: '#2563eb',
+  warning: '#d97706',
+  error: '#dc2626',
+};
+
+export default function StatusPage({ onBack }) {
+  const [data, setData] = useState(null);
+  const [dbData, setDbData] = useState(null);
+  const [incidents, setIncidents] = useState([]);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const [overview, db, inc] = await Promise.all([
+        statusApi.overview(),
+        statusApi.database(),
+        statusApi.incidents(50),
+      ]);
+      setData(overview);
+      setDbData(db);
+      setIncidents(inc?.incidents || []);
+      setError(null);
+    } catch (e) {
+      setError(e.message || 'Failed to load status');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchStatus();
+    const interval = autoRefresh ? setInterval(fetchStatus, 10000) : null;
+    return () => { if (interval) clearInterval(interval); };
+  }, [fetchStatus, autoRefresh]);
+
+  const serverStatus = data?.server || 'unknown';
+  const dbStatus = dbData?.database || data?.database || 'unknown';
+  const overall = data?.overall || (dbStatus === 'up' ? 'operational' : 'degraded');
+
+  return (
+    <div style={{ maxWidth: 800, margin: '0 auto', padding: 24, fontFamily: 'system-ui, sans-serif', color: '#1f2937' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+        <h1 style={{ margin: 0, fontSize: 24, fontWeight: 700 }}>System Status</h1>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#6b7280' }}>
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={(e) => setAutoRefresh(e.target.checked)}
+            />
+            Auto-refresh (10s)
+          </label>
+          <button onClick={fetchStatus} style={btnStyle}>Refresh</button>
+          <button onClick={onBack} style={btnStyle}>Back</button>
+        </div>
+      </div>
+
+      {loading && <p style={{ color: '#6b7280' }}>Loading…</p>}
+
+      {error && (
+        <div style={alertStyle('error')}>
+          <strong>Error:</strong> {error}
+        </div>
+      )}
+
+      {/* Overall status banner */}
+      <div style={alertStyle(overall === 'operational' ? 'info' : 'warning')} style2={{ marginBottom: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <span style={{ fontSize: 28 }}>
+            {overall === 'operational' ? '🟢' : overall === 'degraded' ? '🟡' : '🔴'}
+          </span>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 700 }}>
+              {overall === 'operational' ? 'All systems operational' : overall === 'degraded' ? 'Degraded performance' : 'Service unavailable'}
+            </div>
+            <div style={{ fontSize: 13, color: '#6b7280' }}>Last updated: {formatTime(data?.timestamp)}</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Status cards */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 24 }}>
+        <StatusCard
+          title="Server"
+          status={serverStatus}
+          icon={serverStatus === 'up' ? '🟢' : '🔴'}
+          details={data ? [
+            ['Uptime', formatUptime(data.uptime_seconds)],
+            ['Active calls', data.active_calls ?? 0],
+          ] : []}
+        />
+        <StatusCard
+          title="Database"
+          status={dbStatus}
+          icon={dbStatus === 'up' ? '🟢' : '🔴'}
+          details={dbData ? [
+            ['Checked at', formatTime(dbData.timestamp)],
+          ] : []}
+        />
+      </div>
+
+      {/* Incidents / Issues */}
+      <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 12 }}>Incidents & Issues</h2>
+      <p style={{ fontSize: 13, color: '#6b7280', marginBottom: 16 }}>
+        Auto-generated by the server. No sensitive data is included.
+      </p>
+
+      {incidents.length === 0 ? (
+        <div style={{ padding: 24, border: '1px solid #e5e7eb', borderRadius: 8, textAlign: 'center', color: '#6b7280' }}>
+          No incidents recorded. All systems normal.
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {incidents.map((inc) => (
+            <div
+              key={inc.id}
+              style={{
+                display: 'flex',
+                gap: 12,
+                padding: '12px 16px',
+                borderRadius: 8,
+                border: '1px solid #e5e7eb',
+                borderLeft: `4px solid ${severityColor[inc.severity] || '#6b7280'}`,
+                background: '#f9fafb',
+              }}
+            >
+              <div style={{ flex: 1 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      color: '#fff',
+                      background: severityColor[inc.severity] || '#6b7280',
+                    }}
+                  >
+                    {inc.severity}
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: '#374151' }}>{inc.type_name}</span>
+                </div>
+                <div style={{ fontSize: 13, color: '#4b5563' }}>{inc.message}</div>
+              </div>
+              <div style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>
+                {formatTime(inc.timestamp)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StatusCard({ title, status, icon, details }) {
+  return (
+    <div style={{
+      border: '1px solid #e5e7eb',
+      borderRadius: 8,
+      padding: 16,
+      background: '#fff',
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: '#374151' }}>{title}</span>
+        <span style={{ fontSize: 20 }}>{icon}</span>
+      </div>
+      <div style={{
+        fontSize: 13,
+        fontWeight: 600,
+        padding: '4px 10px',
+        borderRadius: 4,
+        display: 'inline-block',
+        color: status === 'up' ? '#166534' : '#991b1b',
+        background: status === 'up' ? '#dcfce7' : '#fee2e2',
+        marginBottom: 12,
+      }}>
+        {status}
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {details.map(([label, value]) => (
+          <div key={label} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+            <span style={{ color: '#6b7280' }}>{label}:</span>
+            <span style={{ color: '#374151', fontWeight: 500 }}>{value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const btnStyle = {
+  padding: '6px 16px',
+  borderRadius: 6,
+  border: '1px solid #d1d5db',
+  background: '#fff',
+  cursor: 'pointer',
+  fontSize: 13,
+  color: '#374151',
+};
+
+function alertStyle(type) {
+  const colors = {
+    info: { bg: '#eff6ff', border: '#bfdbfe', text: '#1e40af' },
+    warning: { bg: '#fffbeb', border: '#fde68a', text: '#92400e' },
+    error: { bg: '#fef2f2', border: '#fecaca', text: '#991b1b' },
+  };
+  const c = colors[type] || colors.info;
+  return {
+    padding: '16px 20px',
+    borderRadius: 8,
+    border: `1px solid ${c.border}`,
+    background: c.bg,
+    color: c.text,
+  };
+}

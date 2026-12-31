@@ -1,0 +1,52 @@
+# ===== SecuCall — local full-stack deployment =====
+# One command: docker compose up --build
+# A single container serves the frontend (static), REST API, and the
+# QUIC/WebTransport media relay on port 443 (TCP + UDP).
+#
+# SMTP is external (configure via .env or the compose environment below).
+
+services:
+  secucall:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: secucall
+    restart: unless-stopped
+    ports:
+      - "443:443/udp"
+      - "443:443/tcp"
+    environment:
+      SECUCALL_BIND: 0.0.0.0
+      SECUCALL_PORT: 443
+      SECUCALL_DOMAIN: ${SECUCALL_DOMAIN:-localhost}
+      SECUCALL_ORIGIN: ${SECUCALL_ORIGIN:-https://localhost}
+      # Split deployment: set SECUCALL_CORS_ORIGIN if the frontend runs
+      # on a different domain. Leave empty for same-origin (default).
+      SECUCALL_CORS_ORIGIN: ${SECUCALL_CORS_ORIGIN:-}
+      SECUCALL_STATIC_DIR: /app/static
+      SECUCALL_DB_PATH: /app/data/secucall.db
+      SECUCALL_DB_ENC_KEY: ${SECUCALL_DB_ENC_KEY:?set SECUCALL_DB_ENC_KEY (openssl rand -hex 32)}
+      SMTP_HOST: ${SMTP_HOST:-localhost}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@secucall.app}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      COOKIE_SIGN_KEY: ${COOKIE_SIGN_KEY:?set COOKIE_SIGN_KEY (openssl rand -hex 32)}
+      SECUCALL_COOKIE_SAMESITE: ${SECUCALL_COOKIE_SAMESITE:-Strict}
+      SESSION_TTL_SECS: ${SESSION_TTL_SECS:-604800}
+      OTP_TTL_SECS: ${OTP_TTL_SECS:-180}
+      MAX_CALLS: ${MAX_CALLS:-10000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      # Persistent database and TLS certs across restarts.
+      - secucall-data:/app/data
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:443/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  secucall-data:

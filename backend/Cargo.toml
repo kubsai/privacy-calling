@@ -1,0 +1,68 @@
+[package]
+name = "secucall-backend"
+version = "0.1.0"
+edition = "2021"
+description = "QUIC-only double-E2EE calling server with WebTransport — no WebRTC, no WebSockets; call media/keys never persisted"
+license = "MIT"
+
+[lib]
+name = "secucall_backend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "secucall-backend"
+path = "src/main.rs"
+
+[dependencies]
+# ---- Web framework (strict, maintained, minimal deps) ----
+axum = { version = "0.7", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs"] }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["trace", "limit", "set-header", "catch-panic", "fs", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# ---- QUIC (the ONLY transport protocol — replaces WebRTC + WebSockets) ----
+# WebTransport is implemented directly over QUIC streams (WebTransport IS the
+# session layer on top of QUIC), so we use quinn as the single UDP protocol.
+quinn = { version = "0.11", features = ["runtime-tokio", "rustls"] }
+rustls = { version = "0.23", features = ["ring", "tls12"] }
+rustls-pemfile = "2"
+
+# ---- Crypto: Layer 1 E2EE (ECDH + AES-256-GCM) and Layer 2 ratchet ----
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+blake3 = "1"
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+# ---- Persistent encrypted database (user/friend/call metadata) ----
+# SQLite is embedded (no external service). All sensitive fields are
+# encrypted at rest via FieldCipher; call media and encryption keys are
+# NEVER stored here — they live only in browsers and volatile memory.
+rusqlite = { version = "0.31", features = ["bundled"] }
+
+# ---- Auth: SMTP OTP + email verification ----
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
+
+# ---- Cookies / CSP headers ----
+cookie = { version = "0.18", features = ["secure", "percent-encode"] }
+axum-extra = { version = "0.9", features = ["cookie"] }
+
+# ---- Config from env ----
+dotenvy = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio-util = "0.7"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

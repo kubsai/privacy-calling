@@ -67,7 +67,8 @@ export default function StatusPage({ onBack }) {
     return () => { if (interval) clearInterval(interval); };
   }, [fetchStatus, autoRefresh]);
 
-  const serverStatus = data?.server || 'unknown';
+  const serverStatus =
+    (typeof data?.server === 'object' ? data.server.status : data?.server) || 'unknown';
   const dbStatus = dbData?.database || data?.database || 'unknown';
   const overall = data?.overall || (dbStatus === 'up' ? 'operational' : 'degraded');
 

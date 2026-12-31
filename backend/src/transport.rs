@@ -16,15 +16,17 @@
 
 use std::sync::Arc;
 
-use aes_gcm::aead::{Aead, generic_array::GenericArray, OsRng};
+use aes_gcm::aead::{generic_array::GenericArray, Aead, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit};
-use rand_core::RngCore;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use quinn::crypto::rustls::QuicServerConfig;
 use quinn::crypto::{AeadKey, CryptoError, HandshakeTokenKey};
 use quinn::{Connection, Endpoint, ServerConfig};
+use rand_core::RngCore;
+use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::CertificateDer;
+use rustls::version::TLS13;
 use rustls::ServerConfig as TlsServerConfig;
 use tracing::{debug, error, info, warn};
 
@@ -32,14 +34,15 @@ use crate::state::SharedState;
 
 /// A handshake token key backed by AES-256-GCM.
 /// Derives an AEAD key from HMAC-SHA256 for sealing handshake tokens.
-struct AesTokenKey(Aes256Gcm);
+struct AesTokenKey;
 
 impl HandshakeTokenKey for AesTokenKey {
     fn aead_from_hkdf(&self, random_bytes: &[u8]) -> Box<dyn AeadKey> {
         use hmac::Mac;
         use sha2::Sha256;
         type HmacSha256 = hmac::Hmac<Sha256>;
-        let mut mac = <HmacSha256 as hmac::Mac>::new_from_slice(b"secucall-handshake-token").unwrap();
+        let mut mac =
+            <HmacSha256 as hmac::Mac>::new_from_slice(b"secucall-handshake-token").unwrap();
         mac.update(random_bytes);
         let derived = mac.finalize().into_bytes();
         let key = GenericArray::from_slice(&derived);
@@ -93,10 +96,10 @@ pub struct TransportServer {
 
 /// Load TLS from cert/key PEM files (from env config).
 fn load_tls(cfg: &crate::config::Config) -> Result<TlsServerConfig, String> {
-    let cert_pem = std::fs::read(&cfg.tls_cert)
-        .map_err(|e| format!("read cert {}: {e}", cfg.tls_cert))?;
-    let key_pem = std::fs::read(&cfg.tls_key)
-        .map_err(|e| format!("read key {}: {e}", cfg.tls_key))?;
+    let cert_pem =
+        std::fs::read(&cfg.tls_cert).map_err(|e| format!("read cert {}: {e}", cfg.tls_cert))?;
+    let key_pem =
+        std::fs::read(&cfg.tls_key).map_err(|e| format!("read key {}: {e}", cfg.tls_key))?;
 
     let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_pem.as_slice())
         .collect::<Result<_, _>>()
@@ -105,7 +108,9 @@ fn load_tls(cfg: &crate::config::Config) -> Result<TlsServerConfig, String> {
         .map_err(|e| format!("parse key: {e}"))?
         .ok_or("no private key found")?;
 
-    let tls = TlsServerConfig::builder()
+    let tls = TlsServerConfig::builder_with_provider(aws_lc_rs::default_provider().into())
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|e| format!("tls protocols: {e}"))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("tls config: {e}"))?;
@@ -115,26 +120,19 @@ fn load_tls(cfg: &crate::config::Config) -> Result<TlsServerConfig, String> {
 impl TransportServer {
     pub fn new(cfg: &crate::config::Config) -> Result<Self, String> {
         let tls = load_tls(cfg)?;
-        let quic_tls = QuicServerConfig::try_from(tls)
-            .map_err(|e| format!("quinn tls: {e:?}"))?;
+        let quic_tls = QuicServerConfig::try_from(tls).map_err(|e| format!("quinn tls: {e:?}"))?;
 
-        // Derive a token key from the cookie sign key.
-        use hmac::Mac;
-        use sha2::Sha256;
-        let mut mac = <hmac::Hmac<Sha256> as hmac::Mac>::new_from_slice(cfg.cookie_sign_key.as_bytes())
-            .map_err(|_| "bad cookie key".to_string())?;
-        mac.update(b"secucall-quic-token-key");
-        let token_prk = mac.finalize().into_bytes();
-        let token_key = AesTokenKey(aes_gcm::Aes256Gcm::new(
-            aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(&token_prk),
-        ));
+        let token_key = AesTokenKey;
 
         let server_config = ServerConfig::new(Arc::new(quic_tls), Arc::new(token_key));
-        let addr: std::net::SocketAddr = format!("{}:{}", cfg.bind, cfg.port).parse()
+        let addr: std::net::SocketAddr = format!("{}:{}", cfg.bind, cfg.port)
+            .parse()
             .map_err(|e| format!("bad bind addr: {e}"))?;
-        let endpoint = Endpoint::server(server_config, addr)
-            .map_err(|e| format!("quinn endpoint: {e}"))?;
-        let local_addr = endpoint.local_addr().map_err(|e| format!("local addr: {e}"))?;
+        let endpoint =
+            Endpoint::server(server_config, addr).map_err(|e| format!("quinn endpoint: {e}"))?;
+        let local_addr = endpoint
+            .local_addr()
+            .map_err(|e| format!("local addr: {e}"))?;
         info!(addr = %local_addr, "QUIC endpoint listening");
         Ok(Self {
             quinn_endpoint: endpoint,
@@ -216,7 +214,12 @@ pub async fn relay_frame(
         return Err((StatusCode::FORBIDDEN, "not a participant".into()));
     }
 
-    debug!(call_token, from_user, bytes = frame_len, "sealed frame validated for relay");
+    debug!(
+        call_token,
+        from_user,
+        bytes = frame_len,
+        "sealed frame validated for relay"
+    );
     Ok(())
 }
 
@@ -226,9 +229,7 @@ pub async fn relay_frame(
 /// encrypted relay (it never parses or decrypts media).
 #[derive(Clone)]
 pub struct SessionRegistry {
-    calls: Arc<
-        tokio::sync::Mutex<std::collections::HashMap<String, Arc<CallRelay>>>,
-    >,
+    calls: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Arc<CallRelay>>>>,
 }
 
 /// One side of a relayed call: the streams to/from one participant plus any
@@ -248,9 +249,7 @@ pub struct CallRelay {
 impl SessionRegistry {
     pub fn new() -> Self {
         Self {
-            calls: Arc::new(tokio::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
+            calls: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -267,13 +266,11 @@ impl SessionRegistry {
         let mut wire: Vec<(quinn::SendStream, quinn::RecvStream, Vec<Vec<u8>>)> = Vec::new();
         {
             let mut calls = self.calls.lock().await;
-            let relay = calls
-                .entry(call_token.to_string())
-                .or_insert_with(|| {
-                    Arc::new(CallRelay {
-                        sides: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-                    })
-                });
+            let relay = calls.entry(call_token.to_string()).or_insert_with(|| {
+                Arc::new(CallRelay {
+                    sides: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+                })
+            });
             let mut sides = relay.sides.lock().await;
             sides.insert(
                 user_id.to_string(),
@@ -317,11 +314,7 @@ impl SessionRegistry {
 
 /// Pipe bytes from one participant's receive stream to the other's send
 /// stream. Buffered chunks are flushed first, then the stream is drained.
-async fn pipe(
-    mut recv: quinn::RecvStream,
-    mut send: quinn::SendStream,
-    pending: Vec<Vec<u8>>,
-) {
+async fn pipe(mut recv: quinn::RecvStream, mut send: quinn::SendStream, pending: Vec<Vec<u8>>) {
     for chunk in pending {
         if send.write(&chunk).await.is_err() {
             return;
@@ -348,14 +341,14 @@ fn parse_header(chunk: &[u8]) -> Option<(String, String)> {
         return None;
     }
     let mut idx = 1; // skip dir
-    // channel length
+                     // channel length
     let cl = u16::from_be_bytes([chunk[idx], chunk[idx + 1]]) as usize;
     idx += 2;
     if chunk.len() < idx + cl + 2 {
         return None;
     }
     idx += cl; // skip channel
-    // token length
+               // token length
     let tl = u16::from_be_bytes([chunk[idx], chunk[idx + 1]]) as usize;
     idx += 2;
     if chunk.len() < idx + tl + 2 {
@@ -385,17 +378,16 @@ pub fn build_router(state: SharedState) -> axum::Router {
     // Optional CORS for split deployments (frontend on a static host,
     // backend on a QUIC-capable server). Same-origin deployments skip this.
     let cors_layer = state.cfg.cors_origin.as_ref().map(|origin| {
-        let origin_hv: axum::http::HeaderValue =
-            origin.parse().expect("SECUCALL_CORS_ORIGIN must be a valid URL");
+        let origin_hv: axum::http::HeaderValue = origin
+            .parse()
+            .expect("SECUCALL_CORS_ORIGIN must be a valid URL");
         CorsLayer::new()
             .allow_origin(AllowOrigin::exact(origin_hv))
-            .allow_methods(
-                tower_http::cors::AllowMethods::list([
-                    axum::http::Method::GET,
-                    axum::http::Method::POST,
-                    axum::http::Method::OPTIONS,
-                ]),
-            )
+            .allow_methods(tower_http::cors::AllowMethods::list([
+                axum::http::Method::GET,
+                axum::http::Method::POST,
+                axum::http::Method::OPTIONS,
+            ]))
             .allow_headers(AllowHeaders::any())
             .allow_credentials(true)
     });
@@ -415,8 +407,14 @@ pub fn build_router(state: SharedState) -> axum::Router {
         .route("/auth/me", get(crate::handlers::me))
         .route("/auth/identity", get(crate::handlers::identity))
         // Contacts
-        .route("/contacts/request", post(crate::handlers::send_friend_request))
-        .route("/contacts/accept", post(crate::handlers::accept_friend_request))
+        .route(
+            "/contacts/request",
+            post(crate::handlers::send_friend_request),
+        )
+        .route(
+            "/contacts/accept",
+            post(crate::handlers::accept_friend_request),
+        )
         .route("/contacts/list", get(crate::handlers::list_contacts))
         .route("/contacts/pending", get(crate::handlers::list_pending))
         // Call signalling
@@ -425,8 +423,14 @@ pub fn build_router(state: SharedState) -> axum::Router {
         .route("/calls/decline", post(crate::handlers::decline_call))
         .route("/calls/end", post(crate::handlers::end_call))
         .route("/calls/drop", post(crate::handlers::report_call_drop))
-        .route("/calls/status/:token", get(crate::handlers::get_call_status))
-        .route("/calls/permission/:token", get(crate::handlers::check_call_permission))
+        .route(
+            "/calls/status/:token",
+            get(crate::handlers::get_call_status),
+        )
+        .route(
+            "/calls/permission/:token",
+            get(crate::handlers::check_call_permission),
+        )
         .route("/calls/incoming", get(crate::handlers::incoming_calls))
         .route("/calls/cleanup", post(crate::handlers::cleanup_calls))
         // WebTransport endpoint.
@@ -519,17 +523,15 @@ pub async fn run_quic_accept(endpoint: Endpoint, state: SharedState, registry: S
         let registry = registry.clone();
         tokio::spawn(async move {
             match incoming.accept() {
-                Ok(connecting) => {
-                    match connecting.await {
-                        Ok(conn) => {
-                            info!(remote = %conn.remote_address(), "QUIC connection accepted");
-                            serve_connection(conn, state, registry).await;
-                        }
-                        Err(e) => {
-                            error!(error = %e, "QUIC connection handshake failed");
-                        }
+                Ok(connecting) => match connecting.await {
+                    Ok(conn) => {
+                        info!(remote = %conn.remote_address(), "QUIC connection accepted");
+                        serve_connection(conn, state, registry).await;
                     }
-                }
+                    Err(e) => {
+                        error!(error = %e, "QUIC connection handshake failed");
+                    }
+                },
                 Err(e) => {
                     error!(error = %e, "QUIC connection accept failed");
                 }

@@ -425,7 +425,13 @@ impl Database {
     /// Reconstruct a CallSession from a stored call record.
     /// `status_str` is the raw status column value; online flags are false
     /// on restore (they are re-set when WebTransport reconnects).
-    fn row_to_call(cipher: &FieldCipher, token_enc: &str, caller_enc: &str, callee_enc: &str, status_str: &str) -> CallSession {
+    fn row_to_call(
+        cipher: &FieldCipher,
+        token_enc: &str,
+        caller_enc: &str,
+        callee_enc: &str,
+        status_str: &str,
+    ) -> CallSession {
         let token = cipher.decrypt_str(token_enc).unwrap_or_default();
         let caller_id = cipher.decrypt_str(caller_enc).unwrap_or_default();
         let callee_id = cipher.decrypt_str(callee_enc).unwrap_or_default();
@@ -470,10 +476,17 @@ impl Database {
         let hmac = cipher.lookup_hash(token);
         let status_owned = status.to_string();
         self.with_conn(move |c| {
-            let is_terminal = matches!(status_owned.as_str(), "ended" | "declined" | "dropped" | "failed");
+            let is_terminal = matches!(
+                status_owned.as_str(),
+                "ended" | "declined" | "dropped" | "failed"
+            );
             c.execute(
                 "UPDATE calls SET status=?1, ended_at=?2 WHERE token_hmac=?3",
-                params![status_owned, if is_terminal { Some(now()) } else { None }, hmac],
+                params![
+                    status_owned,
+                    if is_terminal { Some(now()) } else { None },
+                    hmac
+                ],
             )?;
             Ok(())
         })
@@ -542,10 +555,7 @@ impl Database {
 
     /// Persist a server-side incident (for the status page).
     /// No sensitive data — only severity, type, and a sanitized message.
-    pub async fn insert_incident(
-        &self,
-        incident: &crate::state::Incident,
-    ) -> Result<(), String> {
+    pub async fn insert_incident(&self, incident: &crate::state::Incident) -> Result<(), String> {
         let id = incident.id.clone();
         let timestamp = incident.timestamp;
         let severity = incident.severity.clone();
@@ -562,7 +572,10 @@ impl Database {
     }
 
     /// List recent incidents (newest first), capped at `limit`.
-    pub async fn list_incidents(&self, limit: usize) -> Result<Vec<crate::state::Incident>, String> {
+    pub async fn list_incidents(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::state::Incident>, String> {
         self.with_conn(move |c| {
             let mut stmt = c.prepare(
                 "SELECT id, timestamp, severity, type_name, message FROM incidents ORDER BY timestamp DESC LIMIT ?1",

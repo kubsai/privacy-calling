@@ -1,0 +1,35 @@
+# ===== Rust / backend =====
+backend/target/
+backend/.env
+backend/*.db
+backend/*.db-wal
+backend/*.db-shm
+backend/certs/
+backend/data/
+
+# ===== Frontend / Node =====
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+
+# ===== Environment =====
+.env
+.env.local
+.env.*.local
+
+# ===== Certs & data =====
+certs/
+*.pem
+*.key
+data/
+
+# ===== OS / editor =====
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# ===== Logs =====
+*.log

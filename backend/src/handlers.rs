@@ -25,6 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
 
 use crate::auth::{self, SessionClaims};
 use crate::state::{CallSession, CallStatus, SharedState};
@@ -143,11 +144,15 @@ pub async fn status_incidents(
 
     let mem = state.list_incidents(limit).await;
     if mem.len() >= limit {
-        return Ok(Json(serde_json::json!({ "incidents": mem, "count": mem.len() })));
+        return Ok(Json(
+            serde_json::json!({ "incidents": mem, "count": mem.len() }),
+        ));
     }
 
     let db_incidents = state.db.list_incidents(limit).await.unwrap_or_default();
-    Ok(Json(serde_json::json!({ "incidents": db_incidents, "count": db_incidents.len() })))
+    Ok(Json(
+        serde_json::json!({ "incidents": db_incidents, "count": db_incidents.len() }),
+    ))
 }
 
 /// Combined status (all three signals on one page).
@@ -197,6 +202,23 @@ pub async fn request_otp(
     let email = req.email.trim().to_lowercase();
 
     let code = state.otp.generate(&email, Some(email.clone()));
+    let subject = "Your SecuCall verification code";
+    let body = format!(
+        "Your SecuCall verification code is: {code}\n\nIt expires in {} seconds.",
+        state.cfg.otp_ttl_secs
+    );
+
+    match auth::send_email(&state.cfg, &email, subject, &body).await {
+        Ok(()) => info!(recipient = %email, "OTP email sent"),
+        Err(e) => {
+            warn!(recipient = %email, error = %e, "OTP email delivery failed");
+            return Err(err(
+                StatusCode::BAD_GATEWAY,
+                "Failed to send verification email",
+            ));
+        }
+    }
+
     Ok(Json(serde_json::json!({
         "status": "sent",
         "email": email,
@@ -235,7 +257,10 @@ pub async fn verify_otp(
     let mut headers = HeaderMap::new();
     headers.insert(axum::http::header::SET_COOKIE, cookie_hv);
 
-    Ok((headers, Json(serde_json::json!({ "status": "verified", "user_id": user_id }))))
+    Ok((
+        headers,
+        Json(serde_json::json!({ "status": "verified", "user_id": user_id })),
+    ))
 }
 
 /// Return the identity keypair (public + private) from the session cookie.
@@ -258,8 +283,13 @@ pub async fn identity(
         .ok_or_else(|| err(StatusCode::FORBIDDEN, "User not verified"))?;
 
     // Recover the identity keypair from the cookie.
-    let (private_key, public_key) = auth::identity_keypair(&state.cfg, &claims)
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "identity recovery failed"))?;
+    let (private_key, public_key) =
+        auth::identity_keypair(&state.cfg, &claims).ok_or_else(|| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "identity recovery failed",
+            )
+        })?;
 
     Ok(Json(IdentityResponse {
         public: crate::crypto::hex_encode(&public_key),
@@ -314,10 +344,19 @@ pub async fn accept_friend_request(
     let me = current_user(&state, &jar)
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
 
-    if !state.db.has_pending_request(&requester_id, &me).await.unwrap_or(false) {
+    if !state
+        .db
+        .has_pending_request(&requester_id, &me)
+        .await
+        .unwrap_or(false)
+    {
         return Err(err(StatusCode::NOT_FOUND, "No such pending request"));
     }
-    state.db.remove_pending_request(&requester_id, &me).await.unwrap_or(false);
+    state
+        .db
+        .remove_pending_request(&requester_id, &me)
+        .await
+        .unwrap_or(false);
     state
         .db
         .add_friend(&me, &requester_id)
@@ -407,14 +446,20 @@ pub async fn start_call(
         let _ = state
             .log_incident("warning", "call_permission", "Call rejected: not friends")
             .await;
-        return Err(err(StatusCode::FORBIDDEN, "You can only call your contacts"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "You can only call your contacts",
+        ));
     }
 
     // Enforce the concurrent-call cap (0 = unlimited).
     if state.max_calls > 0 {
         let active = state.db.count_active_calls().await.unwrap_or(0);
         if active >= state.max_calls {
-            return Err(err(StatusCode::TOO_MANY_REQUESTS, "Server is at its call capacity"));
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Server is at its call capacity",
+            ));
         }
     }
 
@@ -520,7 +565,11 @@ pub async fn accept_call(
             .await
             .ok();
         let _ = state
-            .log_incident("warning", "call_permission", "Call failed: friendship revoked before accept")
+            .log_incident(
+                "warning",
+                "call_permission",
+                "Call failed: friendship revoked before accept",
+            )
             .await;
         return Err(err(StatusCode::FORBIDDEN, "Permission revoked"));
     }
@@ -538,7 +587,9 @@ pub async fn accept_call(
         }
     }
 
-    Ok(Json(serde_json::json!({ "status": "connecting", "token": body.token })))
+    Ok(Json(
+        serde_json::json!({ "status": "connecting", "token": body.token }),
+    ))
 }
 
 /// Callee declines a ringing call → status `declined`.
@@ -583,7 +634,9 @@ pub async fn decline_call(
         }
     }
 
-    Ok(Json(serde_json::json!({ "status": "declined", "token": body.token })))
+    Ok(Json(
+        serde_json::json!({ "status": "declined", "token": body.token }),
+    ))
 }
 
 /// End an active call (either participant hangs up) → status `ended`.
@@ -634,7 +687,9 @@ pub async fn end_call(
         .await
         .ok();
 
-    Ok(Json(serde_json::json!({ "status": "ended", "token": body.token })))
+    Ok(Json(
+        serde_json::json!({ "status": "ended", "token": body.token }),
+    ))
 }
 
 /// Notify the server that a call dropped (network disturbance).
@@ -668,7 +723,10 @@ pub async fn report_call_drop(
     }
 
     if !call.is_active() {
-        return Err(err(StatusCode::BAD_REQUEST, "Call is already in a terminal state"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Call is already in a terminal state",
+        ));
     }
 
     {
@@ -685,10 +743,16 @@ pub async fn report_call_drop(
         .await
         .ok();
     let _ = state
-        .log_incident("warning", "call_drop", "Call dropped: client reported disturbance")
+        .log_incident(
+            "warning",
+            "call_drop",
+            "Call dropped: client reported disturbance",
+        )
         .await;
 
-    Ok(Json(serde_json::json!({ "status": "dropped", "token": body.token })))
+    Ok(Json(
+        serde_json::json!({ "status": "dropped", "token": body.token }),
+    ))
 }
 
 /// Mid-call permission re-check. Both participants can call this while a
@@ -736,7 +800,11 @@ pub async fn check_call_permission(
             }
         }
         let _ = state
-            .log_incident("warning", "call_permission", "Call force-ended: permission revoked mid-call")
+            .log_incident(
+                "warning",
+                "call_permission",
+                "Call force-ended: permission revoked mid-call",
+            )
             .await;
         return Ok(Json(serde_json::json!({
             "token": token,
@@ -781,7 +849,10 @@ pub async fn incoming_calls(
     if let Ok(db_calls) = state.db.load_active_calls().await {
         for c in db_calls {
             if c.is_callee(&me) && c.can_accept() {
-                if !incoming.iter().any(|v| v["token"].as_str() == Some(c.token.as_str())) {
+                if !incoming
+                    .iter()
+                    .any(|v| v["token"].as_str() == Some(c.token.as_str()))
+                {
                     incoming.push(serde_json::json!({
                         "token": c.token,
                         "caller_id": c.caller_id,
@@ -847,6 +918,23 @@ pub async fn register(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
 
     let code = state.otp.generate(&email, Some(email.clone()));
+    let subject = "Your SecuCall verification code";
+    let body = format!(
+        "Your SecuCall verification code is: {code}\n\nIt expires in {} seconds.",
+        state.cfg.otp_ttl_secs
+    );
+
+    match auth::send_email(&state.cfg, &email, subject, &body).await {
+        Ok(()) => info!(recipient = %email, "registration OTP email sent"),
+        Err(e) => {
+            warn!(recipient = %email, error = %e, "registration OTP email delivery failed");
+            return Err(err(
+                StatusCode::BAD_GATEWAY,
+                "Failed to send verification email",
+            ));
+        }
+    }
+
     Ok(Json(serde_json::json!({
         "status": "registered",
         "user_id": user_id,
@@ -867,10 +955,7 @@ pub async fn logout() -> ApiResult<impl IntoResponse> {
 }
 
 /// Return the current user's basic info.
-pub async fn me(
-    State(state): State<SharedState>,
-    jar: CookieJar,
-) -> ApiResult<impl IntoResponse> {
+pub async fn me(State(state): State<SharedState>, jar: CookieJar) -> ApiResult<impl IntoResponse> {
     match current_user(&state, &jar) {
         Some(uid) => match state.get_verified_user(&uid).await {
             Some(rec) => Ok(Json(serde_json::json!({

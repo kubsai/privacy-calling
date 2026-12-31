@@ -16,8 +16,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use crate::crypto::generate_identity_keypair;
 use crate::config::Config;
+use crate::crypto::generate_identity_keypair;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -26,8 +26,6 @@ type HmacSha256 = Hmac<Sha256>;
 struct OtpEntry {
     code: String,
     expires: Instant,
-    /// Email to verify (for registration flow).
-    email: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,7 +43,7 @@ impl OtpStore {
     }
 
     /// Generate and store a new OTP for the given key (email or session id).
-    pub fn generate(&self, key: &str, email: Option<String>) -> String {
+    pub fn generate(&self, key: &str, _email: Option<String>) -> String {
         use rand_core::RngCore;
         let mut bytes = [0u8; 4];
         rand_core::OsRng.fill_bytes(&mut bytes);
@@ -53,7 +51,6 @@ impl OtpStore {
         let entry = OtpEntry {
             code: code.clone(),
             expires: Instant::now() + self.ttl,
-            email,
         };
         self.inner.lock().unwrap().insert(key.to_string(), entry);
         self.evict();
@@ -135,10 +132,7 @@ pub fn build_session_cookie(cfg: &Config, claims: &SessionClaims) -> Cookie<'sta
 }
 
 /// Parse and verify the session cookie from a CookieJar.
-pub fn parse_session_cookie(
-    cfg: &Config,
-    jar: &CookieJar,
-) -> Option<SessionClaims> {
+pub fn parse_session_cookie(cfg: &Config, jar: &CookieJar) -> Option<SessionClaims> {
     let cookie = jar.get("secucall_session")?;
     let signed = cookie.value();
     let value = unsign_cookie(signed, &cfg.cookie_sign_key)?;
@@ -179,12 +173,7 @@ pub fn new_identity_for_cookie(cfg: &Config) -> ([u8; 32], [u8; 32], String) {
 }
 
 /// Send an email through SMTP. Returns Ok(()) on success.
-pub async fn send_email(
-    cfg: &Config,
-    to: &str,
-    subject: &str,
-    body: &str,
-) -> Result<(), String> {
+pub async fn send_email(cfg: &Config, to: &str, subject: &str, body: &str) -> Result<(), String> {
     use lettre::message::header::ContentType;
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::transport::smtp::client::{Tls, TlsParameters};
@@ -207,8 +196,8 @@ pub async fn send_email(
     ));
 
     if cfg.smtp_tls {
-        let tls_params = TlsParameters::new(cfg.smtp_host.clone())
-            .map_err(|e| format!("tls params: {e}"))?;
+        let tls_params =
+            TlsParameters::new(cfg.smtp_host.clone()).map_err(|e| format!("tls params: {e}"))?;
         builder = builder.tls(Tls::Required(tls_params));
     } else {
         builder = builder.tls(Tls::None);

@@ -39,17 +39,13 @@ pub fn apply_security_headers(headers: &mut HeaderMap, origin: &str, cors_origin
         HeaderValue::from_str(&csp).unwrap(),
     );
 
-    set_header_name(headers, axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set_header_name(
         headers,
-        axum::http::header::X_FRAME_OPTIONS,
-        "DENY",
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        "nosniff",
     );
-    set_header_name(
-        headers,
-        axum::http::header::REFERRER_POLICY,
-        "no-referrer",
-    );
+    set_header_name(headers, axum::http::header::X_FRAME_OPTIONS, "DENY");
+    set_header_name(headers, axum::http::header::REFERRER_POLICY, "no-referrer");
     set_header_name(
         headers,
         axum::http::header::STRICT_TRANSPORT_SECURITY,
@@ -85,8 +81,12 @@ pub fn validate_call_token(token: &str) -> bool {
         return false;
     }
     // uuid groups: 8-4-4-4-12 hex, plus a 32-char hex suffix.
-    if parts[0].len() != 8 || parts[1].len() != 4 || parts[2].len() != 4 || parts[3].len() != 4
-        || parts[4].len() != 12 || parts[5].len() != 32
+    if parts[0].len() != 8
+        || parts[1].len() != 4
+        || parts[2].len() != 4
+        || parts[3].len() != 4
+        || parts[4].len() != 12
+        || parts[5].len() != 32
     {
         return false;
     }
@@ -108,12 +108,15 @@ pub fn validate_email(email: &str) -> bool {
         return false;
     }
     let (local, domain) = (parts[0], parts[1]);
-    local.len() >= 1 && local.len() <= 64
+    local.len() >= 1
+        && local.len() <= 64
         && !local.contains(char::is_whitespace)
         && domain.contains('.')
         && !domain.starts_with('.')
         && !domain.ends_with('.')
-        && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 #[cfg(test)]
@@ -123,12 +126,16 @@ mod tests {
     #[test]
     fn token_validation() {
         // Valid shape
-        assert!(validate_call_token("12345678-1234-1234-1234-123456789012-abcdef0123456789abcdef0123456789"));
+        assert!(validate_call_token(
+            "12345678-1234-1234-1234-123456789012-abcdef0123456789abcdef0123456789"
+        ));
         // Wrong number of parts
         assert!(!validate_call_token("short"));
         assert!(!validate_call_token("12345678-1234-1234-1234-123456789012"));
         // Non-hex
-        assert!(!validate_call_token("12345678-1234-1234-1234-123456789012-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+        assert!(!validate_call_token(
+            "12345678-1234-1234-1234-123456789012-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        ));
     }
 
     #[test]

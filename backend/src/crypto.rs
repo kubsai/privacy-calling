@@ -19,7 +19,7 @@
 //! The server only ever sees sealed, opaque ciphertext. It holds no keys.
 
 use aes_gcm::{
-    aead::{Aead, generic_array::GenericArray, OsRng},
+    aead::{generic_array::GenericArray, Aead, OsRng},
     Aes256Gcm, KeyInit,
 };
 use hkdf::Hkdf;
@@ -236,8 +236,9 @@ impl RatchetEnvelope {
             if rest.len() < 32 + 12 + 16 {
                 return Err("ratchet header truncated".into());
             }
-            let eph_bytes: [u8; 32] =
-                rest[..32].try_into().map_err(|_| "bad eph len".to_string())?;
+            let eph_bytes: [u8; 32] = rest[..32]
+                .try_into()
+                .map_err(|_| "bad eph len".to_string())?;
             let eph_pub = PublicKey::from(eph_bytes);
             let shared: SharedSecret = self.our_static.diffie_hellman(&eph_pub);
             let hk = Hkdf::<Sha256>::new(Some(L2_ROOT_SALT), shared.as_bytes());
@@ -306,7 +307,10 @@ impl FieldCipher {
         let _ = hk.expand(b"secucall/db/enc/v1", &mut enc_key);
         let hk = Hkdf::<Sha256>::new(Some(master_key.as_bytes()), b"secucall-db-master");
         let _ = hk.expand(b"secucall/db/lookup/v1", &mut lookup_key);
-        Self { enc_key, lookup_key }
+        Self {
+            enc_key,
+            lookup_key,
+        }
     }
 
     /// Encrypt arbitrary bytes: nonce(12) || ciphertext || tag(16).
@@ -358,8 +362,8 @@ impl FieldCipher {
     /// HMAC-SHA256 hex digest of a plaintext lookup key (email, call token).
     /// Not reversible — used only to index/search encrypted rows.
     pub fn lookup_hash(&self, data: &str) -> String {
-        let mut mac = <Hmac<Sha256> as hmac::Mac>::new_from_slice(&self.lookup_key)
-            .expect("hmac key");
+        let mut mac =
+            <Hmac<Sha256> as hmac::Mac>::new_from_slice(&self.lookup_key).expect("hmac key");
         mac.update(data.as_bytes());
         hex_encode(&mac.finalize().into_bytes())
     }

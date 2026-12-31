@@ -19,11 +19,11 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use secucall_backend::{config, crypto, db, security, state, transport};
-use transport::SessionRegistry;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+use transport::SessionRegistry;
 
 use config::Config;
 use state::AppState;
@@ -48,10 +48,9 @@ async fn security_headers_middleware(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize logging from env (LOG_LEVEL).
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(&std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()))),
-        )
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            EnvFilter::new(&std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()))
+        }))
         .json()
         .init();
 
@@ -60,7 +59,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, e)
     })?;
 
-    info!(domain = %cfg.app_domain, "SecuCall backend starting");
+    info!(
+        domain = %cfg.app_domain,
+        cors_enabled = cfg.cors_origin.is_some(),
+        smtp_host = %cfg.smtp_host,
+        smtp_port = cfg.smtp_port,
+        smtp_tls = cfg.smtp_tls,
+        "SecuCall backend starting"
+    );
 
     // Open the encrypted database (user/friend/call metadata). Call media
     // and per-call encryption keys are never stored here.
@@ -84,11 +90,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let quinn_endpoint = ts.quinn_endpoint;
 
     // Build the axum router with the security-headers middleware.
-    let app = build_router(state.clone())
-        .layer(
-            ServiceBuilder::new()
-                .layer(middleware::from_fn_with_state(state.clone(), security_headers_middleware)),
-        );
+    let app = build_router(state.clone()).layer(ServiceBuilder::new().layer(
+        middleware::from_fn_with_state(state.clone(), security_headers_middleware),
+    ));
 
     // Spawn the QUIC accept loop with a shared session registry so the relay
     // can forward sealed frames between the two participants.

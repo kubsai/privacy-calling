@@ -60,7 +60,9 @@ async fn otp_lifecycle() {
 
 #[test]
 fn security_validators() {
-    assert!(validate_call_token("12345678-1234-1234-1234-123456789012-abcdef0123456789abcdef0123456789"));
+    assert!(validate_call_token(
+        "12345678-1234-1234-1234-123456789012-abcdef0123456789abcdef0123456789"
+    ));
     assert!(!validate_call_token("bad"));
     assert!(validate_otp("123456"));
     assert!(!validate_otp("12a456"));
@@ -83,7 +85,11 @@ async fn database_encrypts_fields_at_rest() {
     {
         let conn = db.raw_conn();
         email_enc = conn
-            .query_row("SELECT email_enc FROM users WHERE user_id='user-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT email_enc FROM users WHERE user_id='user-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(
             !email_enc.contains("secret@example.com"),
@@ -91,7 +97,11 @@ async fn database_encrypts_fields_at_rest() {
         );
         // The lookup HMAC must not equal the plaintext.
         email_hmac = conn
-            .query_row("SELECT email_hmac FROM users WHERE user_id='user-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT email_hmac FROM users WHERE user_id='user-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_ne!(email_hmac, "secret@example.com");
     } // guard dropped before calling async DB methods
@@ -156,11 +166,7 @@ async fn friend_request_and_call_flow() {
     assert!(!state.can_call(&id_a, &id_b).await);
 
     // Send friend request (A -> B).
-    state
-        .db
-        .add_pending_request(&id_a, &id_b)
-        .await
-        .unwrap();
+    state.db.add_pending_request(&id_a, &id_b).await.unwrap();
     assert!(state.db.has_pending_request(&id_a, &id_b).await.unwrap());
 
     // B accepts: remove the pending request and record the friendship.
@@ -182,7 +188,11 @@ async fn friend_request_and_call_flow() {
         caller_online: false,
         callee_online: false,
     };
-    state.db.create_call(&token, &call.caller_id, &call.callee_id).await.unwrap();
+    state
+        .db
+        .create_call(&token, &call.caller_id, &call.callee_id)
+        .await
+        .unwrap();
     state.calls.lock().await.insert(token.clone(), call);
 
     // Verify the call exists in both memory and the database.

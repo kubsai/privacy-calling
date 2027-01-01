@@ -1,160 +1,153 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { contacts, auth } from '../lib/api';
+import {
+  Phone,
+  Plus,
+  Users,
+  LayoutGrid,
+  Search,
+  LogOut,
+  Activity,
+} from 'lucide-react';
+import { contacts } from '../lib/api';
+
+function initialOf(name) {
+  return (name || '?').charAt(0).toUpperCase();
+}
+
+function avatarStyle(color) {
+  return {
+    background: `linear-gradient(135deg, ${color} 0%, ${shade(color, -22)} 100%)`,
+  };
+}
+function shade(hex, percent) {
+  let c = hex.replace('#', '');
+  if (c.length === 3) c = c.split('').map((x) => x + x).join('');
+  let r = parseInt(c.slice(0, 2), 16);
+  let g = parseInt(c.slice(2, 4), 16);
+  let b = parseInt(c.slice(4, 6), 16);
+  const t = percent < 0 ? 0 : 255;
+  const p = Math.abs(percent) / 100;
+  r = Math.round((t - r) * p) + r;
+  g = Math.round((t - g) * p) + g;
+  b = Math.round((t - b) * p) + b;
+  return `#${[r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
+}
 
 /**
  * ContactScreen — the contact list built on a friend-request system.
- * Shows accepted contacts in an adjustable grid, plus pending requests.
+ * Shows accepted contacts with avatars, display names, and a call button.
+ * Includes a compact grid density toggle.
  */
-export default function ContactScreen({ user, onCall, onLogout, onShowStatus }) {
+export default function ContactScreen({ user, onCall, onLogout, onShowStatus, onShowSearch, onToast }) {
   const [contactList, setContactList] = useState([]);
-  const [pending, setPending] = useState([]);
-  const [addEmail, setAddEmail] = useState('');
-  const [error, setError] = useState('');
-  const [gridCols, setGridCols] = useState(3);
   const [loading, setLoading] = useState(true);
+  const [gridCols, setGridCols] = useState(3);
 
   const load = useCallback(async () => {
     try {
-      const [c, p] = await Promise.all([contacts.list(), contacts.pending()]);
-      setContactList(c.contacts || []);
-      setPending(p.pending || []);
+      const data = await contacts.list();
+      setContactList(data?.contacts || []);
     } catch (err) {
-      setError(err.message);
+      onToast?.(err.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onToast]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const sendRequest = async (e) => {
-    e.preventDefault();
-    setError('');
-    try {
-      await contacts.sendRequest(addEmail.trim());
-      setAddEmail('');
-      load();
-    } catch (err) {
-      setError(err.message);
-    }
+  const handleCall = (peer) => {
+    onCall(peer.user_id, peer.display_name);
   };
-
-  const accept = async (peerId) => {
-    try {
-      await contacts.accept(peerId);
-      load();
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const initial = (name) => (name ? name.charAt(0).toUpperCase() : '?');
 
   return (
     <div className="content">
-      <div className="topbar">
-        <div>
-          <h1>
-            <span className="brand-dot" />Contacts
-          </h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)' }}>
-            {user.email}
+      {/* Add friend button */}
+      <button
+        className="btn btn-secondary"
+        style={{ marginBottom: 16, justifyContent: 'flex-start' }}
+        onClick={onShowSearch}
+      >
+        <Plus size={20} /> Add friends
+      </button>
+
+      {/* Contacts header */}
+      <div className="section-label">
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Users size={14} /> My contacts
+        </span>
+        <span className="count">{contactList.length}</span>
+      </div>
+
+      {loading ? (
+        <div className="row" style={{ justifyContent: 'center', padding: 30 }}>
+          <div className="spinner" />
+        </div>
+      ) : contactList.length === 0 ? (
+        <div className="empty-state">
+          <div className="empty-state-icon">
+            <Users size={28} />
           </div>
+          No contacts yet.
+          <br />
+          <span className="faint" style={{ fontSize: 12 }}>
+            Tap “Add friends” to search for people on SecuCall.
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {onShowStatus && (
-            <button className="icon-btn" onClick={onShowStatus} title="System status">
-              📊
-            </button>
-          )}
-          <button className="icon-btn" onClick={onLogout} title="Log out">
-            ⎋
-          </button>
-        </div>
-      </div>
-
-      {/* Add friend */}
-      <form onSubmit={sendRequest} className="row" style={{ marginBottom: 6 }}>
-        <input
-          className="field grow"
-          type="email"
-          placeholder="Add by email…"
-          value={addEmail}
-          onChange={(e) => setAddEmail(e.target.value)}
-          autoCapitalize="none"
-        />
-        <button className="btn btn-secondary" type="submit" style={{ width: 'auto', padding: '0 18px' }}>
-          Add
-        </button>
-      </form>
-      {error && <div className="error-text">{error}</div>}
-
-      {/* Grid density control */}
-      <div className="row" style={{ justifyContent: 'center', margin: '14px 0 4px' }}>
-        <span className="codec-chip">Grid:</span>
-        {[2, 3, 4].map((n) => (
-          <button
-            key={n}
-            className={`codec-chip ${gridCols === n ? 'on' : ''}`}
-            style={{
-              cursor: 'pointer',
-              background: gridCols === n ? 'var(--accent)' : 'var(--bg-elev)',
-              color: gridCols === n ? 'white' : 'var(--text-dim)',
-              border: '1px solid var(--border)',
-            }}
-            onClick={() => setGridCols(n)}
-          >
-            {n} cols
-          </button>
-        ))}
-      </div>
-
-      {/* Pending requests */}
-      {pending.length > 0 && (
+      ) : (
         <>
-          <div className="section-label">Pending requests ({pending.length})</div>
-          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            {pending.map((item) => (
-              <div
-                key={item.id}
-                className="contact-card"
-                style={{ flexDirection: 'row', width: 'auto', padding: '8px 12px' }}
+          {/* Grid density toggle */}
+          <div className="row" style={{ justifyContent: 'center', marginBottom: 14 }}>
+            <div className="codec-chip" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <LayoutGrid size={12} /> Grid
+            </div>
+            {[2, 3, 4].map((n) => (
+              <button
+                key={n}
+                className={`codec-chip ${gridCols === n ? 'on' : ''}`}
+                style={{
+                  cursor: 'pointer',
+                  background: gridCols === n ? 'var(--accent-grad)' : 'var(--bg-elev)',
+                  color: gridCols === n ? '#fff' : 'var(--text-dim)',
+                  border: '1px solid var(--border)',
+                  padding: '5px 12px',
+                  borderRadius: 20,
+                }}
+                onClick={() => setGridCols(n)}
               >
-                <div className="avatar" style={{ width: 36, height: 36, fontSize: 14 }}>
-                  {initial(item.email || item.id)}
+                {n} cols
+              </button>
+            ))}
+          </div>
+
+          {/* Contact grid */}
+          <div className={`contact-grid ${gridCols !== 3 ? `cols-${gridCols}` : ''}`}
+            style={gridCols === 3 ? {} : { gridTemplateColumns: `repeat(${gridCols}, 1fr)` }}
+          >
+            {contactList.map((peer, i) => (
+              <div
+                className="contact-card"
+                key={peer.user_id}
+                style={{ animationDelay: `${i * 0.04}s` }}
+                onClick={() => handleCall(peer)}
+              >
+                <div className="avatar" style={avatarStyle(peer.avatar_color)}>
+                  <span>{initialOf(peer.display_name)}</span>
                 </div>
-                <div className="contact-name">{item.email || item.id}</div>
-                <button className="call-btn" style={{ width: 32, height: 32, fontSize: 14 }} onClick={() => accept(item.id)}>
-                  ✓
+                <div className="contact-card-name">{peer.display_name}</div>
+                <button
+                  className="call-btn"
+                  onClick={(e) => { e.stopPropagation(); handleCall(peer); }}
+                  title="Call"
+                >
+                  <Phone size={18} />
                 </button>
               </div>
             ))}
           </div>
         </>
-      )}
-
-      {/* Contact grid */}
-      <div className="section-label">My contacts ({contactList.length})</div>
-      {loading ? (
-        <div className="empty-state">Loading…</div>
-      ) : contactList.length === 0 ? (
-        <div className="empty-state">
-          No contacts yet. Add someone by email above.
-        </div>
-      ) : (
-        <div className={`contact-grid cols-${gridCols}`}>
-          {contactList.map((id) => (
-            <div key={id} className="contact-card" onClick={() => onCall(id)}>
-              <div className="avatar">{initial(id)}</div>
-              <div className="contact-name">{id.slice(0, 10)}</div>
-              <button className="call-btn" onClick={(e) => { e.stopPropagation(); onCall(id); }}>
-                📞
-              </button>
-            </div>
-          ))}
-        </div>
       )}
     </div>
   );

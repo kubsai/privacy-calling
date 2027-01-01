@@ -1,11 +1,13 @@
-// Status page — signalling/monitoring only.
-//
-// Shows: database live status, server live status, and auto-created
-// incident/issue tracking. NO sensitive data (no user IDs, emails,
-// call tokens, or media) is ever exposed. This is purely a health and
-// observability page.
-
 import { useState, useEffect, useCallback } from 'react';
+import {
+  Activity,
+  Database,
+  Server,
+  RefreshCw,
+  ArrowLeft,
+  AlertTriangle,
+  Info,
+} from 'lucide-react';
 import { status as statusApi } from '../lib/api';
 
 function formatUptime(seconds) {
@@ -30,9 +32,15 @@ function formatTime(ts) {
 }
 
 const severityColor = {
-  info: '#2563eb',
-  warning: '#d97706',
-  error: '#dc2626',
+  info: '#38bdf8',
+  warning: '#fbbf5e',
+  error: '#fb5e7e',
+};
+
+const severityIcon = {
+  info: Info,
+  warning: AlertTriangle,
+  error: AlertTriangle,
 };
 
 export default function StatusPage({ onBack }) {
@@ -73,11 +81,92 @@ export default function StatusPage({ onBack }) {
   const overall = data?.overall || (dbStatus === 'up' ? 'operational' : 'degraded');
 
   return (
-    <div style={{ maxWidth: 800, margin: '0 auto', padding: 24, fontFamily: 'system-ui, sans-serif', color: '#1f2937' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-        <h1 style={{ margin: 0, fontSize: 24, fontWeight: 700 }}>System Status</h1>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#6b7280' }}>
+    <div className="content">
+      <div className="topbar">
+        <button className="icon-btn" onClick={onBack} title="Back">
+          <ArrowLeft size={20} />
+        </button>
+        <div className="topbar-title"><span className="brand-dot" />System Status</div>
+        <div style={{ width: 40 }} />
+      </div>
+
+      <div className="status-page">
+        {/* Overall banner */}
+        <div className={`status-hero ${overall === 'operational' ? 'operational' : 'degraded'}`}>
+          <div className="status-hero-icon">
+            {overall === 'operational' ? '✓' : '!'}
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 18, fontWeight: 700 }}>
+              {overall === 'operational' ? 'All systems operational' : 'Degraded performance'}
+            </div>
+            <div className="text-sm muted">Last updated: {formatTime(data?.timestamp)}</div>
+          </div>
+        </div>
+
+        {loading && (
+          <div className="row" style={{ justifyContent: 'center', padding: 20 }}>
+            <RefreshCw size={22} className="spin" style={{ color: 'var(--accent)' }} />
+          </div>
+        )}
+
+        {error && (
+          <div className="status-hero degraded" style={{ marginBottom: 16 }}>
+            <div className="status-hero-icon" style={{ background: 'var(--danger)' }}>!</div>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>Error</div>
+              <div className="text-sm muted">{error}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Status cards */}
+        <div className="status-grid">
+          <div className="status-card">
+            <div className="status-card-title">
+              <Server size={13} /> Server
+            </div>
+            <div className="status-card-value" style={{
+              color: serverStatus === 'up' ? 'var(--success)' : 'var(--danger)',
+            }}>
+              {serverStatus === 'up' ? 'Online' : serverStatus}
+            </div>
+            <div className="status-card-sub">
+              Uptime {formatUptime(data?.uptime_seconds)}
+            </div>
+          </div>
+          <div className="status-card">
+            <div className="status-card-title">
+              <Database size={13} /> Database
+            </div>
+            <div className="status-card-value" style={{
+              color: dbStatus === 'up' ? 'var(--success)' : 'var(--danger)',
+            }}>
+              {dbStatus === 'up' ? 'Connected' : dbStatus}
+            </div>
+            <div className="status-card-sub">
+              Checked {formatTime(dbData?.timestamp)}
+            </div>
+          </div>
+          <div className="status-card">
+            <div className="status-card-title">
+              <Activity size={13} /> Active Calls
+            </div>
+            <div className="status-card-value">{data?.active_calls ?? 0}</div>
+            <div className="status-card-sub">In progress</div>
+          </div>
+          <div className="status-card">
+            <div className="status-card-title">
+              <Info size={13} /> Incidents
+            </div>
+            <div className="status-card-value">{incidents.length}</div>
+            <div className="status-card-sub">Recent (200 max)</div>
+          </div>
+        </div>
+
+        {/* Auto-refresh toggle */}
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 18 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-dim)' }}>
             <input
               type="checkbox"
               checked={autoRefresh}
@@ -85,167 +174,60 @@ export default function StatusPage({ onBack }) {
             />
             Auto-refresh (10s)
           </label>
-          <button onClick={fetchStatus} style={btnStyle}>Refresh</button>
-          <button onClick={onBack} style={btnStyle}>Back</button>
+          <button className="btn btn-secondary btn-sm" onClick={fetchStatus} style={{ width: 'auto', padding: '7px 14px' }}>
+            <RefreshCw size={15} /> Refresh
+          </button>
         </div>
-      </div>
 
-      {loading && <p style={{ color: '#6b7280' }}>Loading…</p>}
-
-      {error && (
-        <div style={alertStyle('error')}>
-          <strong>Error:</strong> {error}
+        {/* Incidents */}
+        <div className="section-label">
+          <span>Incidents & Issues</span>
+          <span className="count">{incidents.length}</span>
         </div>
-      )}
+        <p className="text-sm muted" style={{ marginBottom: 12 }}>
+          Auto-generated by the server. No sensitive data is included.
+        </p>
 
-      {/* Overall status banner */}
-      <div style={alertStyle(overall === 'operational' ? 'info' : 'warning')} style2={{ marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span style={{ fontSize: 28 }}>
-            {overall === 'operational' ? '🟢' : overall === 'degraded' ? '🟡' : '🔴'}
-          </span>
-          <div>
-            <div style={{ fontSize: 18, fontWeight: 700 }}>
-              {overall === 'operational' ? 'All systems operational' : overall === 'degraded' ? 'Degraded performance' : 'Service unavailable'}
+        {incidents.length === 0 ? (
+          <div className="card" style={{ padding: 24, textAlign: 'center' }}>
+            <div className="empty-state" style={{ padding: 0 }}>
+              No incidents recorded. All systems normal.
             </div>
-            <div style={{ fontSize: 13, color: '#6b7280' }}>Last updated: {formatTime(data?.timestamp)}</div>
           </div>
-        </div>
-      </div>
-
-      {/* Status cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 24 }}>
-        <StatusCard
-          title="Server"
-          status={serverStatus}
-          icon={serverStatus === 'up' ? '🟢' : '🔴'}
-          details={data ? [
-            ['Uptime', formatUptime(data.uptime_seconds)],
-            ['Active calls', data.active_calls ?? 0],
-          ] : []}
-        />
-        <StatusCard
-          title="Database"
-          status={dbStatus}
-          icon={dbStatus === 'up' ? '🟢' : '🔴'}
-          details={dbData ? [
-            ['Checked at', formatTime(dbData.timestamp)],
-          ] : []}
-        />
-      </div>
-
-      {/* Incidents / Issues */}
-      <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 12 }}>Incidents & Issues</h2>
-      <p style={{ fontSize: 13, color: '#6b7280', marginBottom: 16 }}>
-        Auto-generated by the server. No sensitive data is included.
-      </p>
-
-      {incidents.length === 0 ? (
-        <div style={{ padding: 24, border: '1px solid #e5e7eb', borderRadius: 8, textAlign: 'center', color: '#6b7280' }}>
-          No incidents recorded. All systems normal.
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {incidents.map((inc) => (
-            <div
-              key={inc.id}
-              style={{
-                display: 'flex',
-                gap: 12,
-                padding: '12px 16px',
-                borderRadius: 8,
-                border: '1px solid #e5e7eb',
-                borderLeft: `4px solid ${severityColor[inc.severity] || '#6b7280'}`,
-                background: '#f9fafb',
-              }}
-            >
-              <div style={{ flex: 1 }}>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      padding: '2px 8px',
-                      borderRadius: 4,
-                      color: '#fff',
-                      background: severityColor[inc.severity] || '#6b7280',
-                    }}
-                  >
-                    {inc.severity}
-                  </span>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: '#374151' }}>{inc.type_name}</span>
+        ) : (
+          incidents.map((inc) => {
+            const Icon = severityIcon[inc.severity] || Info;
+            return (
+              <div className="incident-row" key={inc.id}>
+                <div className="incident-bar" style={{ background: severityColor[inc.severity] || '#6b7090' }} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 4,
+                        color: '#fff',
+                        background: severityColor[inc.severity] || '#6b7090',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      {inc.severity}
+                    </span>
+                    <Icon size={13} style={{ color: 'var(--text-dim)' }} />
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>{inc.type_name}</span>
+                  </div>
+                  <div className="text-sm muted">{inc.message}</div>
                 </div>
-                <div style={{ fontSize: 13, color: '#4b5563' }}>{inc.message}</div>
+                <div className="text-xs faint" style={{ whiteSpace: 'nowrap' }}>
+                  {formatTime(inc.timestamp)}
+                </div>
               </div>
-              <div style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>
-                {formatTime(inc.timestamp)}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function StatusCard({ title, status, icon, details }) {
-  return (
-    <div style={{
-      border: '1px solid #e5e7eb',
-      borderRadius: 8,
-      padding: 16,
-      background: '#fff',
-    }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <span style={{ fontSize: 14, fontWeight: 600, color: '#374151' }}>{title}</span>
-        <span style={{ fontSize: 20 }}>{icon}</span>
-      </div>
-      <div style={{
-        fontSize: 13,
-        fontWeight: 600,
-        padding: '4px 10px',
-        borderRadius: 4,
-        display: 'inline-block',
-        color: status === 'up' ? '#166534' : '#991b1b',
-        background: status === 'up' ? '#dcfce7' : '#fee2e2',
-        marginBottom: 12,
-      }}>
-        {status}
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {details.map(([label, value]) => (
-          <div key={label} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-            <span style={{ color: '#6b7280' }}>{label}:</span>
-            <span style={{ color: '#374151', fontWeight: 500 }}>{value}</span>
-          </div>
-        ))}
+            );
+          })
+        )}
       </div>
     </div>
   );
-}
-
-const btnStyle = {
-  padding: '6px 16px',
-  borderRadius: 6,
-  border: '1px solid #d1d5db',
-  background: '#fff',
-  cursor: 'pointer',
-  fontSize: 13,
-  color: '#374151',
-};
-
-function alertStyle(type) {
-  const colors = {
-    info: { bg: '#eff6ff', border: '#bfdbfe', text: '#1e40af' },
-    warning: { bg: '#fffbeb', border: '#fde68a', text: '#92400e' },
-    error: { bg: '#fef2f2', border: '#fecaca', text: '#991b1b' },
-  };
-  const c = colors[type] || colors.info;
-  return {
-    padding: '16px 20px',
-    borderRadius: 8,
-    border: `1px solid ${c.border}`,
-    background: c.bg,
-    color: c.text,
-  };
 }

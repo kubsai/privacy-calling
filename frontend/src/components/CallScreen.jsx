@@ -1,4 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Phone,
+  PhoneOff,
+  PhoneIncoming,
+  Mic,
+  MicOff,
+  Monitor,
+  Volume2,
+  Lock,
+  Network,
+  ArrowLeft,
+} from 'lucide-react';
 import { calls, auth } from '../lib/api';
 import { openSession } from '../lib/webtransport';
 import { SessionEnvelope, RatchetEnvelope, importPrivate } from '../lib/crypto';
@@ -354,15 +366,23 @@ export default function CallScreen({ call, role, onEnd }) {
   return (
     <div className="call-screen">
       <div className="call-header">
-        <button className="icon-btn" onClick={handleEnd} title="Back">‹</button>
+        <button className="icon-btn" onClick={handleEnd} title="Back">
+          <ArrowLeft size={20} />
+        </button>
         <div className="call-timer">
           {phase === 'active' ? formatTime(elapsed) : CALL_PHASES[phase] || phase}
         </div>
-        <div style={{ width: 36 }} />
+        <div style={{ width: 40 }} />
       </div>
 
       <div className="call-body">
-        <div className="call-avatar-lg">{displayName.charAt(0).toUpperCase()}</div>
+        <div className="call-avatar-lg" style={{
+          background: role === 'caller'
+            ? 'linear-gradient(135deg, #6c8cff 0%, #9d6cff 100%)'
+            : 'linear-gradient(135deg, #9d6cff 0%, #6c8cff 100%)',
+        }}>
+          <span>{displayName.charAt(0).toUpperCase()}</span>
+        </div>
         <div className="call-name">{displayName.slice(0, 16)}</div>
         <div className="call-status">
           {phase === 'active' ? 'E2EE · QUIC · WebTransport' : CALL_PHASES[phase] || phase}
@@ -372,8 +392,12 @@ export default function CallScreen({ call, role, onEnd }) {
       {/* Codec indicator */}
       {phase === 'active' && (
         <div className="codec-bar">
-          <span className="codec-chip">🔒 2-layer E2EE</span>
-          <span className="codec-chip">🟦 QUIC</span>
+          <span className="codec-chip" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Lock size={12} /> 2-layer E2EE
+          </span>
+          <span className="codec-chip" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Network size={12} /> QUIC
+          </span>
           <span className="codec-chip">{codec}</span>
         </div>
       )}
@@ -385,24 +409,25 @@ export default function CallScreen({ call, role, onEnd }) {
 
       {/* ---- Callee: Accept / Decline UI ---- */}
       {phase === 'ringing' && (
-        <div className="call-controls" style={{ flexDirection: 'column', gap: 24 }}>
-          <button className="ctrl-btn accept" onClick={handleAccept} title="Accept call">
-            📞 Accept
+        <div className="call-controls column">
+          <button className="ctrl-btn on wide" onClick={handleAccept} title="Accept call"
+            style={{ background: 'var(--success)', boxShadow: '0 6px 20px rgba(52,211,153,0.4)' }}>
+            <PhoneIncoming size={24} /> Accept
           </button>
-          <button className="ctrl-btn decline" onClick={handleDecline} title="Decline call">
-            📵 Decline
+          <button className="ctrl-btn end wide" onClick={handleDecline} title="Decline call">
+            <PhoneOff size={24} /> Decline
           </button>
         </div>
       )}
 
       {/* ---- Caller: waiting UI ---- */}
       {(phase === 'calling' || phase === 'connecting') && (
-        <div className="call-controls" style={{ flexDirection: 'column', gap: 24 }}>
-          <div style={{ fontSize: 14, color: '#9ca3af' }}>
+        <div className="call-controls column">
+          <div style={{ fontSize: 14, color: 'var(--text-dim)' }}>
             {phase === 'calling' ? 'Waiting for the other person to answer…' : 'Establishing secure connection…'}
           </div>
-          <button className="ctrl-btn end" onClick={handleEnd} title="Cancel call">
-            📵 Cancel
+          <button className="ctrl-btn end wide" onClick={handleEnd} title="Cancel call">
+            <PhoneOff size={24} /> Cancel
           </button>
         </div>
       )}
@@ -415,38 +440,40 @@ export default function CallScreen({ call, role, onEnd }) {
             onClick={handleMute}
             title="Mute"
           >
-            {muted ? '🔇' : '🎙️'}
+            {muted ? <MicOff size={26} /> : <Mic size={26} />}
           </button>
           <button
             className={`ctrl-btn ${sharing ? 'on' : ''}`}
             onClick={handleScreenShare}
             title="Screen share"
           >
-            🖥️
+            <Monitor size={26} />
           </button>
-          <button className="ctrl-btn" title="Speaker">🔊</button>
+          <button className="ctrl-btn" title="Speaker">
+            <Volume2 size={26} />
+          </button>
           <button className="ctrl-btn end" onClick={handleEnd} title="End call">
-            📵
+            <PhoneOff size={26} />
           </button>
         </div>
       )}
 
       {/* ---- Terminal state: end flag ---- */}
       {isTerminal && (
-        <div className="call-controls" style={{ flexDirection: 'column', gap: 24 }}>
+        <div className="call-controls column">
           <div style={{
             fontSize: 16,
             fontWeight: 600,
-            padding: '12px 24px',
-            borderRadius: 8,
+            padding: '14px 28px',
+            borderRadius: 12,
             textAlign: 'center',
             color: '#fff',
-            background: phase === 'dropped' ? '#991b1b' : phase === 'declined' ? '#92400e' : '#374151',
+            background: phase === 'dropped' ? '#7f1d1d' : phase === 'declined' ? '#78350f' : '#374151',
           }}>
             {CALL_PHASES[phase]}
           </div>
-          <button className="ctrl-btn end" onClick={onEnd} title="Back to contacts">
-            Back to contacts
+          <button className="ctrl-btn end wide" onClick={onEnd} title="Back to contacts">
+            <ArrowLeft size={22} /> Back to contacts
           </button>
         </div>
       )}

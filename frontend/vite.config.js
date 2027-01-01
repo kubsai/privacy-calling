@@ -24,6 +24,8 @@ export default defineConfig({
       '/auth': backendUrl,
       '/contacts': backendUrl,
       '/calls': backendUrl,
+      '/profile': backendUrl,
+      '/invites': backendUrl,
       '/health': backendUrl,
       '/status': backendUrl,
       '/wt': { target: backendUrl, changeOrigin: true },

@@ -71,13 +71,37 @@ export const auth = {
   identity: () => request('/auth/identity'),
 };
 
-// ---- contacts ----
+// ---- contacts / friendships ----
 export const contacts = {
   sendRequest: (peerEmail) =>
     request('/contacts/request', { method: 'POST', body: { email: peerEmail } }),
   accept: (peerId) => request(`/contacts/accept/${encodeURIComponent(peerId)}`, { method: 'POST' }),
+  decline: (peerId) =>
+    request(`/contacts/decline/${encodeURIComponent(peerId)}`, { method: 'POST' }),
+  remove: (peerId) =>
+    request(`/contacts/remove/${encodeURIComponent(peerId)}`, { method: 'POST' }),
   list: () => request('/contacts/list'),
   pending: () => request('/contacts/pending'),
+  sent: () => request('/contacts/sent'),
+  search: (q, limit = 20) =>
+    request(`/contacts/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  relationship: (peerId) =>
+    request(`/contacts/relationship/${encodeURIComponent(peerId)}`),
+};
+
+// ---- profile ----
+export const profile = {
+  update: (displayName, avatarColor) =>
+    request('/profile', { method: 'POST', body: { display_name: displayName, avatar_color: avatarColor } }),
+};
+
+// ---- invites ----
+export const invites = {
+  create: () => request('/invites', { method: 'POST' }),
+  getProfile: (token) =>
+    request(`/invites/${encodeURIComponent(token)}/profile`),
+  accept: (token) =>
+    request(`/invites/${encodeURIComponent(token)}/accept`, { method: 'POST' }),
 };
 
 // ---- calls ----

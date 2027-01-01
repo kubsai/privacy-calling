@@ -415,8 +415,40 @@ pub fn build_router(state: SharedState) -> axum::Router {
             "/contacts/accept",
             post(crate::handlers::accept_friend_request),
         )
+        .route(
+            "/contacts/decline",
+            post(crate::handlers::decline_friend_request),
+        )
         .route("/contacts/list", get(crate::handlers::list_contacts))
         .route("/contacts/pending", get(crate::handlers::list_pending))
+        .route(
+            "/contacts/sent",
+            get(crate::handlers::list_sent_requests),
+        )
+        .route(
+            "/contacts/search",
+            get(crate::handlers::search_users),
+        )
+        .route(
+            "/contacts/relationship/:peer_id",
+            get(crate::handlers::get_relationship),
+        )
+        .route(
+            "/contacts/remove/:peer_id",
+            post(crate::handlers::remove_friend),
+        )
+        // Profile
+        .route("/profile", post(crate::handlers::update_profile))
+        // Invites
+        .route("/invites", post(crate::handlers::create_invite))
+        .route(
+            "/invites/:token/profile",
+            get(crate::handlers::get_invite_profile),
+        )
+        .route(
+            "/invites/:token/accept",
+            post(crate::handlers::accept_invite),
+        )
         // Call signalling
         .route("/calls/start", post(crate::handlers::start_call))
         .route("/calls/accept", post(crate::handlers::accept_call))

@@ -84,14 +84,14 @@ calling-app/
 │   │   ├── main.rs           # entry: restart loop, panic catch, graceful shutdown
 │   │   ├── config.rs         # env-driven config (CORS, static dir, cookies)
 │   │   ├── crypto.rs         # Layer 1 (ECDH+AES-GCM) + Layer 2 (ratchet) + FieldCipher
-│   │   ├── db.rs             # encrypted SQLite layer (all fields AES-256-GCM)
-│   │   ├── auth.rs           # OTP store, SMTP, signed cookies (configurable SameSite)
+│   │   ├── db.rs             # encrypted SQLite layer (users, friends, invites, calls)
+│   │   ├── auth.rs           # OTP store, SMTP, signed cookies, token generators
 │   │   ├── state.rs          # AppState (DB + in-memory relay cache)
 │   │   ├── security.rs       # CSP headers, packet/token/email validation
 │   │   ├── transport.rs      # QUIC/WebTransport relay + HTTP router (CORS, static, panic)
-│   │   └── handlers.rs       # REST API + WebTransport endpoint
+│   │   └── handlers.rs       # REST API: auth, contacts, search, invites, profile, calls
 │   ├── tests/
-│   │   └── integration.rs    # DB, auth, friend, call, encryption-at-rest tests
+│   │   └── integration.rs    # DB, auth, friend, search, invite, call, encryption-at-rest tests
 │   ├── Cargo.toml
 │   ├── Dockerfile            # multi-stage: builds frontend + backend → single image
 │   ├── .dockerignore
@@ -100,10 +100,15 @@ calling-app/
 ├── frontend/                  # React + Vite
 │   ├── src/
 │   │   ├── main.jsx
-│   │   ├── App.jsx           # state machine + backend health check / error screen
+│   │   ├── App.jsx           # state machine + tab nav + backend health check
 │   │   ├── components/
 │   │   │   ├── AuthScreen.jsx     # OTP + email verification
-│   │   │   ├── ContactScreen.jsx  # friend-request contact grid + status button
+│   │   │   ├── ContactScreen.jsx  # contact grid + call button + add-friend
+│   │   │   ├── SearchScreen.jsx   # dynamic DB-only user search + friend request
+│   │   │   ├── RequestsScreen.jsx # incoming + outgoing friend requests
+│   │   │   ├── QrScreen.jsx       # QR generator + camera scanner
+│   │   │   ├── ProfileScreen.jsx  # display name + avatar color
+│   │   │   ├── InviteScreen.jsx   # invite-link landing page
 │   │   │   ├── CallScreen.jsx     # call system: caller/callee, accept/decline, drop
 │   │   │   └── StatusPage.jsx     # monitoring: server, DB, incidents
 │   │   ├── lib/
@@ -111,7 +116,7 @@ calling-app/
 │   │   │   ├── crypto.js          # 2-layer E2EE (WebCrypto)
 │   │   │   ├── media.js           # audio/screen capture + codecs
 │   │   │   └── api.js             # REST client (env-based backend URL)
-│   │   └── styles/app.css
+│   │   └── styles/app.css         # full animated design system
 │   ├── index.html
 │   ├── vite.config.js
 │   ├── package.json
@@ -498,6 +503,82 @@ If friendship is revoked mid-call, the call is **force-ended** with a
 - The client also detects the closed transport and reports the drop.
 - **Any disturbance ends in a call drop** — the call state is properly
   transitioned and cleaned up.
+
+---
+
+## 12a. Friend system, search & invites
+
+SecuCall includes a full social layer for building your contact list before
+you can call anyone.
+
+### Friend requests
+
+To call someone, you must first be **accepted friends**. The friend-request
+flow:
+
+1. **Send** — find a user (via search, email, or invite link) and send a
+   request. The recipient sees it on the **Requests** tab.
+2. **Accept** — the recipient accepts; the friendship is recorded (encrypted
+   at rest) and the contact appears in the **Contacts** tab.
+3. **Decline** — the recipient declines; the pending request is removed.
+4. **Remove** — either friend can remove the other at any time; this revokes
+   the friendship immediately (and force-ends any active call via the
+   mid-call permission re-check).
+
+Both **incoming** (people who requested you) and **outgoing** (requests you
+sent, still awaiting) are shown on the Requests page, with a badge count on
+the tab.
+
+### Dynamic user search
+
+The **Search** tab provides live, debounced search of the application
+database. Only **registered, verified users** are returned:
+
+- If the query matches no registered user, **no suggestions are shown** —
+  the person you're searching for simply isn't on SecuCall yet.
+- Users you are already friends with, or who have a pending request in
+  either direction, are excluded so search only surfaces **new** contacts.
+- Each result shows the user's display name, email, and avatar, with an
+  **Add** button to send a friend request.
+
+### Profile
+
+Each user has a **display name** and an **avatar color** (8 preset colors),
+editable on the **Profile** tab. If no display name is set, it defaults to
+the email local part.
+
+### Invite links & QR codes
+
+The **QR** tab generates a shareable **invite link** and a **QR code** for
+it:
+
+- **Generate** — creates a one-time invite token, renders the full URL as a
+  QR code, and shows the raw link with a copy button. Anyone who opens the
+  link (or scans the QR) sees the inviter's profile and can accept with one
+  tap, sending a friend request automatically.
+- **Scan** — opens the device camera and scans a friend's invite QR code.
+  On success, the friend request is sent automatically and the result is
+  confirmed.
+
+Invite tokens are high-entropy, expire after the configured TTL, and are
+single-use.
+
+**API endpoints:**
+
+| Endpoint | Method | Returns |
+|---|---|---|
+| `GET /contacts/search?q=&limit=` | GET | Matching registered users |
+| `GET /contacts/pending` | GET | Incoming pending requests |
+| `GET /contacts/sent` | GET | Outgoing pending requests |
+| `GET /contacts/relationship/:peer_id` | GET | Relationship status |
+| `POST /contacts/request` | POST | Send a friend request (by email) |
+| `POST /contacts/accept/:requester_id` | POST | Accept a request |
+| `POST /contacts/decline/:requester_id` | POST | Decline a request |
+| `POST /contacts/remove/:peer_id` | POST | Remove a friend |
+| `POST /profile` | POST | Update display name + avatar color |
+| `POST /invites` | POST | Create an invite token + URL |
+| `GET /invites/:token/profile` | GET | Inviter's public profile |
+| `POST /invites/:token/accept` | POST | Accept an invite (sends request) |
 
 ---
 

@@ -229,6 +229,15 @@ pub fn new_call_token() -> String {
     format!("{}-{}", id, hex_encode(&b))
 }
 
+/// Generate a new invite token for sharing a direct friend-request link.
+/// Short, high-entropy, URL-safe.
+pub fn new_invite_token() -> String {
+    use rand_core::RngCore;
+    let mut b = [0u8; 24];
+    rand_core::OsRng.fill_bytes(&mut b);
+    hex_encode(&b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

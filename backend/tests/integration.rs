@@ -258,3 +258,173 @@ fn call_tokens_are_unique() {
     assert!(validate_call_token(&t1));
     assert!(validate_call_token(&t2));
 }
+
+#[test]
+fn invite_tokens_are_unique() {
+    let t1 = secucall_backend::auth::new_invite_token();
+    let t2 = secucall_backend::auth::new_invite_token();
+    assert_ne!(t1, t2);
+    assert!(!t1.is_empty());
+}
+
+#[tokio::test]
+async fn user_search_only_returns_registered_users() {
+    // Register two users; search should only find registered ones.
+    let cipher = FieldCipher::new(&"search-key-32-bytes-long-xx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("user-a", "alice@example.com", &[1u8; 32], true)
+        .await
+        .unwrap();
+    db.upsert_user("user-b", "bob@example.com", &[2u8; 32], true)
+        .await
+        .unwrap();
+    // An unverified user should not appear in search.
+    db.upsert_user("user-c", "carol@example.com", &[3u8; 32], false)
+        .await
+        .unwrap();
+
+    // Search for "alice" finds the registered user.
+    let results = db.search_users("alice", "excluded", 20).await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].user_id, "user-a");
+
+    // Search for "bob" finds the registered user.
+    let results = db.search_users("bob", "excluded", 20).await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].user_id, "user-b");
+
+    // Search for a non-existent user returns nothing.
+    let results = db.search_users("nobody", "excluded", 20).await.unwrap();
+    assert!(results.is_empty(), "no suggestions for non-users");
+
+    // Unverified user does not appear.
+    let results = db.search_users("carol", "excluded", 20).await.unwrap();
+    assert!(results.is_empty(), "unverified users excluded from search");
+}
+
+#[tokio::test]
+async fn search_excludes_friends_and_pending() {
+    let cipher = FieldCipher::new(&"excl-key-32-bytes-long-xxxx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("me", "me@example.com", &[1u8; 32], true)
+        .await
+        .unwrap();
+    db.upsert_user("friend", "friend@example.com", &[2u8; 32], true)
+        .await
+        .unwrap();
+    db.upsert_user("pending", "pending@example.com", &[3u8; 32], true)
+        .await
+        .unwrap();
+
+    // Add a friend.
+    db.add_friend("me", "friend").await.unwrap();
+    // Add a pending request from me to "pending".
+    db.add_pending_request("me", "pending").await.unwrap();
+
+    // Search for "example" should exclude both friend and pending.
+    let results = db.search_users("example", "me", 50).await.unwrap();
+    assert!(results.is_empty(), "friends and pending excluded from search");
+}
+
+#[tokio::test]
+async fn profile_update_roundtrip() {
+    let cipher = FieldCipher::new(&"prof-key-32-bytes-long-xxx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("user-1", "test@example.com", &[1u8; 32], true)
+        .await
+        .unwrap();
+
+    // Default display name is derived from email.
+    let u = db.get_user("user-1").await.unwrap().unwrap();
+    assert_eq!(u.display_name, "test");
+    assert_eq!(u.avatar_color, "#5b8cff");
+
+    // Update profile.
+    db.update_profile("user-1", "My Name", "#34d399")
+        .await
+        .unwrap();
+
+    let u = db.get_user("user-1").await.unwrap().unwrap();
+    assert_eq!(u.display_name, "My Name");
+    assert_eq!(u.avatar_color, "#34d399");
+}
+
+#[tokio::test]
+async fn invite_lifecycle() {
+    let cipher = FieldCipher::new(&"inv-key-32-bytes-long-xxx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("creator", "creator@example.com", &[1u8; 32], true)
+        .await
+        .unwrap();
+
+    let token = secucall_backend::auth::new_invite_token();
+
+    // Create invite.
+    db.create_invite("creator", &token, 3600).await.unwrap();
+
+    // Look up invite — valid.
+    let (creator_id, valid) = db.get_invite(&token).await.unwrap().unwrap();
+    assert_eq!(creator_id, "creator");
+    assert!(valid);
+
+    // Get inviter profile.
+    let profile = db.get_invite_profile(&token).await.unwrap().unwrap();
+    assert_eq!(profile.user_id, "creator");
+
+    // Consume invite (mark used).
+    let consumed = db.consume_invite(&token, "recipient").await.unwrap();
+    assert!(consumed);
+
+    // After consumption, the invite is no longer valid.
+    let (_, valid) = db.get_invite(&token).await.unwrap().unwrap();
+    assert!(!valid, "used invite should be invalid");
+}
+
+#[tokio::test]
+async fn relationship_status_transitions() {
+    let cipher = FieldCipher::new(&"rel-key-32-bytes-long-xxx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("a", "a@example.com", &[1u8; 32], true).await.unwrap();
+    db.upsert_user("b", "b@example.com", &[2u8; 32], true).await.unwrap();
+
+    // Initially none.
+    assert_eq!(db.relationship("a", "b").await.unwrap(), "none");
+
+    // A sends request to B.
+    db.add_pending_request("a", "b").await.unwrap();
+    assert_eq!(db.relationship("a", "b").await.unwrap(), "requested_by_me");
+    assert_eq!(db.relationship("b", "a").await.unwrap(), "requested_by_them");
+
+    // B accepts.
+    db.remove_pending_request("a", "b").await.unwrap();
+    db.add_friend("a", "b").await.unwrap();
+    assert_eq!(db.relationship("a", "b").await.unwrap(), "friends");
+
+    // B removes A.
+    db.remove_friend("a", "b").await.unwrap();
+    assert_eq!(db.relationship("a", "b").await.unwrap(), "none");
+}
+
+#[tokio::test]
+async fn decline_removes_pending_request() {
+    let cipher = FieldCipher::new(&"dec-key-32-bytes-long-xxx".repeat(1));
+    let db = Database::open(":memory:", cipher).unwrap();
+
+    db.upsert_user("a", "a@example.com", &[1u8; 32], true).await.unwrap();
+    db.upsert_user("b", "b@example.com", &[2u8; 32], true).await.unwrap();
+
+    db.add_pending_request("a", "b").await.unwrap();
+    assert!(db.has_pending_request("a", "b").await.unwrap());
+
+    // B declines: removes the pending request.
+    let removed = db.remove_pending_request("a", "b").await.unwrap();
+    assert!(removed);
+    assert!(!db.has_pending_request("a", "b").await.unwrap());
+    // Not friends.
+    assert!(!db.are_friends("a", "b").await.unwrap());
+}

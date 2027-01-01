@@ -326,13 +326,40 @@ pub async fn send_friend_request(
         return Err(err(StatusCode::BAD_REQUEST, "Cannot friend yourself"));
     }
 
+    // Already friends? Confirm rather than error.
+    if state.are_friends(&sender, &recipient.user_id).await {
+        return Ok(Json(serde_json::json!({ "status": "already_friends" })));
+    }
+
+    // A request may already exist in either direction.
+    if state
+        .db
+        .has_pending_request(&sender, &recipient.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(Json(serde_json::json!({ "status": "request_exists" })));
+    }
+    if state
+        .db
+        .has_pending_request(&recipient.user_id, &sender)
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(Json(serde_json::json!({ "status": "already_requested_you" })));
+    }
+
     state
         .db
         .add_pending_request(&sender, &recipient.user_id)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
 
-    Ok(Json(serde_json::json!({ "status": "sent" })))
+    Ok(Json(serde_json::json!({
+        "status": "sent",
+        "user_id": recipient.user_id,
+        "display_name": recipient.display_name,
+    })))
 }
 
 /// Accept a pending friend request from `requester_id`.
@@ -366,6 +393,29 @@ pub async fn accept_friend_request(
     Ok(Json(serde_json::json!({ "status": "accepted" })))
 }
 
+/// Decline a pending friend request from `requester_id`.
+///
+/// Removes the pending request without creating a friendship.
+pub async fn decline_friend_request(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Path(requester_id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+
+    let removed = state
+        .db
+        .remove_pending_request(&requester_id, &me)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    if !removed {
+        return Err(err(StatusCode::NOT_FOUND, "No such pending request"));
+    }
+
+    Ok(Json(serde_json::json!({ "status": "declined" })))
+}
+
 /// List pending friend requests for the current user.
 pub async fn list_pending(
     State(state): State<SharedState>,
@@ -384,6 +434,8 @@ pub async fn list_pending(
             items.push(serde_json::json!({
                 "user_id": u.user_id,
                 "email": u.email,
+                "display_name": u.display_name,
+                "avatar_color": u.avatar_color,
             }));
         }
     }
@@ -409,10 +461,279 @@ pub async fn list_contacts(
             items.push(serde_json::json!({
                 "user_id": u.user_id,
                 "email": u.email,
+                "display_name": u.display_name,
+                "avatar_color": u.avatar_color,
             }));
         }
     }
     Ok(Json(serde_json::json!({ "contacts": items })))
+}
+
+/// List contacts the current user has sent a request to that is still pending.
+pub async fn list_sent_requests(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+    let ids = state
+        .db
+        .list_sent(&me)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    let mut items = Vec::new();
+    for uid in ids {
+        if let Some(u) = state.db.get_user(&uid).await.ok().flatten() {
+            items.push(serde_json::json!({
+                "user_id": u.user_id,
+                "email": u.email,
+                "display_name": u.display_name,
+                "avatar_color": u.avatar_color,
+            }));
+        }
+    }
+    Ok(Json(serde_json::json!({ "sent": items })))
+}
+
+/// Remove a friend (revoke the friendship).
+pub async fn remove_friend(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Path(peer_id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+    let removed = state
+        .db
+        .remove_friend(&me, &peer_id)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    if !removed {
+        return Err(err(StatusCode::NOT_FOUND, "Not friends"));
+    }
+    Ok(Json(serde_json::json!({ "status": "removed" })))
+}
+
+/// Get the relationship status between the current user and a peer.
+pub async fn get_relationship(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Path(peer_id): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+    let status = state
+        .db
+        .relationship(&me, &peer_id)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    Ok(Json(serde_json::json!({ "relationship": status })))
+}
+
+/// Search for registered, verified users matching a query.
+///
+/// Only users who exist in the application database are returned. If the
+/// query matches no registered user, an empty list is returned (no
+/// suggestions for non-users). Already-friends and already-pending users
+/// are excluded so search only surfaces new contacts.
+pub async fn search_users(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+    let query = q.get("q").cloned().unwrap_or_default();
+    let limit: usize = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20)
+        .min(50);
+    let users = state
+        .db
+        .search_users(&query, &me, limit)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    let items: Vec<serde_json::Value> = users
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "user_id": u.user_id,
+                "email": u.email,
+                "display_name": u.display_name,
+                "avatar_color": u.avatar_color,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "results": items, "count": items.len() })))
+}
+
+// ---------------------------------------------------------------------------
+// Profile
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ProfileBody {
+    pub display_name: String,
+    pub avatar_color: String,
+}
+
+/// Update the current user's profile (display name + avatar color).
+pub async fn update_profile(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Json(body): Json<ProfileBody>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+
+    let name = body.display_name.trim().to_string();
+    if name.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "Display name cannot be empty"));
+    }
+    if name.chars().count() > 40 {
+        return Err(err(StatusCode::BAD_REQUEST, "Display name too long (max 40 chars)"));
+    }
+    let color = body.avatar_color.trim().to_string();
+    if !color.is_empty()
+        && !(color.starts_with('#') && (color.len() == 7 || color.len() == 4))
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Avatar color must be a hex color like #5b8cff",
+        ));
+    }
+
+    state
+        .db
+        .update_profile(&me, &name, &color)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+
+    Ok(Json(serde_json::json!({ "status": "updated" })))
+}
+
+// ---------------------------------------------------------------------------
+// Invites
+// ---------------------------------------------------------------------------
+
+/// Create a new invite token for the current user. Returns the token and
+/// the shareable URL the recipient can open to send a friend request.
+pub async fn create_invite(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+
+    let token = auth::new_invite_token();
+    let ttl = state.cfg.session_ttl_secs as i64; // reuse session TTL as invite TTL
+    state
+        .db
+        .create_invite(&me, &token, ttl)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+
+    let url = format!("{}/?invite={}", state.cfg.public_origin, token);
+    Ok(Json(serde_json::json!({
+        "token": token,
+        "url": url,
+    })))
+}
+
+/// Get the inviter's public profile for a given invite token.
+/// Used by the invite page to show who invited the current user.
+pub async fn get_invite_profile(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Path(token): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    // The viewer must be authenticated to see the inviter's profile.
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+
+    let (creator_id, valid) = match state.db.get_invite(&token).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(err(StatusCode::NOT_FOUND, "Invalid or expired invite")),
+        Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}"))),
+    };
+    if !valid {
+        return Err(err(StatusCode::GONE, "This invite has expired or already been used"));
+    }
+    if creator_id == me {
+        return Err(err(StatusCode::BAD_REQUEST, "This is your own invite"));
+    }
+
+    match state.db.get_invite_profile(&token).await {
+        Ok(Some(u)) => Ok(Json(serde_json::json!({
+            "user_id": u.user_id,
+            "email": u.email,
+            "display_name": u.display_name,
+            "avatar_color": u.avatar_color,
+            "inviter_id": creator_id,
+        }))),
+        Ok(None) => Err(err(StatusCode::NOT_FOUND, "Invite creator not found")),
+        Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}"))),
+    }
+}
+
+/// Accept an invite: mark the token used and create a pending friend
+/// request from the inviter to the current user.
+pub async fn accept_invite(
+    State(state): State<SharedState>,
+    jar: CookieJar,
+    Path(token): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let me = current_user(&state, &jar)
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Not authenticated"))?;
+
+    let (creator_id, valid) = match state.db.get_invite(&token).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(err(StatusCode::NOT_FOUND, "Invalid or expired invite")),
+        Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}"))),
+    };
+    if !valid {
+        return Err(err(StatusCode::GONE, "This invite has expired or already been used"));
+    }
+
+    // Don't allow accepting your own invite.
+    if creator_id == me {
+        return Err(err(StatusCode::BAD_REQUEST, "Cannot accept your own invite"));
+    }
+
+    // Already friends? Just confirm.
+    if state.are_friends(&me, &creator_id).await {
+        return Ok(Json(serde_json::json!({ "status": "already_friends" })));
+    }
+
+    // If a request already exists (either direction), just confirm.
+    if state
+        .db
+        .has_pending_request(&creator_id, &me)
+        .await
+        .unwrap_or(false)
+        || state
+            .db
+            .has_pending_request(&me, &creator_id)
+            .await
+            .unwrap_or(false)
+    {
+        return Ok(Json(serde_json::json!({ "status": "request_exists" })));
+    }
+
+    // Mark the invite used and create the pending request (inviter -> me).
+    state
+        .db
+        .consume_invite(&token, &me)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+    state
+        .db
+        .add_pending_request(&creator_id, &me)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("db error: {e}")))?;
+
+    Ok(Json(serde_json::json!({ "status": "request_sent" })))
 }
 
 // ---------------------------------------------------------------------------
@@ -962,6 +1283,8 @@ pub async fn me(State(state): State<SharedState>, jar: CookieJar) -> ApiResult<i
                 "user_id": rec.user_id,
                 "email": rec.email,
                 "verified": rec.email_verified,
+                "display_name": rec.display_name,
+                "avatar_color": rec.avatar_color,
             }))),
             None => Err(err(StatusCode::FORBIDDEN, "User not verified")),
         },

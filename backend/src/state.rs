@@ -32,6 +32,8 @@ pub struct UserRecord {
     pub identity_public: [u8; 32],
     /// The identity private key is envelope-encrypted into the user's cookie
     /// and is NEVER stored in the database or in this struct.
+    pub display_name: String,
+    pub avatar_color: String,
     pub created_at: Instant,
 }
 

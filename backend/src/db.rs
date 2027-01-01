@@ -77,6 +77,8 @@ impl Database {
                  email_enc TEXT NOT NULL,
                  email_verified INTEGER NOT NULL,
                  identity_pub_enc TEXT NOT NULL,
+                 display_name_enc TEXT,
+                 avatar_color TEXT,
                  created_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS friendships (
@@ -91,6 +93,14 @@ impl Database {
                  created_at INTEGER NOT NULL,
                  PRIMARY KEY (requester_id, recipient_id)
              );
+             CREATE TABLE IF NOT EXISTS invite_tokens (
+                 token TEXT PRIMARY KEY,
+                 creator_id TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 used_by TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_invite_creator ON invite_tokens(creator_id);
              CREATE TABLE IF NOT EXISTS calls (
                  token_hmac TEXT PRIMARY KEY,
                  token_enc TEXT NOT NULL,
@@ -155,8 +165,8 @@ impl Database {
             let email_hmac = cipher.lookup_hash(&email);
             let pub_enc = cipher.encrypt_str(&crate::crypto::hex_encode(&pub_bytes));
             c.execute(
-                "INSERT INTO users (user_id, email_hmac, email_enc, email_verified, identity_pub_enc, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO users (user_id, email_hmac, email_enc, email_verified, identity_pub_enc, display_name_enc, avatar_color, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6)
                  ON CONFLICT(user_id) DO UPDATE SET
                      email_enc=excluded.email_enc,
                      email_verified=excluded.email_verified,
@@ -168,21 +178,43 @@ impl Database {
         .await
     }
 
+    /// Update a user's profile (display name + avatar color).
+    pub async fn update_profile(
+        &self,
+        user_id: &str,
+        display_name: &str,
+        avatar_color: &str,
+    ) -> Result<(), String> {
+        let cipher = self.cipher.clone();
+        let user_id = user_id.to_string();
+        let name = display_name.to_string();
+        let color = avatar_color.to_string();
+        let name_enc = cipher.encrypt_str(&name);
+        self.with_conn(move |c| {
+            c.execute(
+                "UPDATE users SET display_name_enc=?1, avatar_color=?2 WHERE user_id=?3",
+                params![name_enc, color, user_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Look up a user by email (via the HMAC lookup hash).
     pub async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, String> {
         let cipher = self.cipher.clone();
         let hmac = cipher.lookup_hash(email);
         self.with_conn(move |c| {
-            let row: Option<(String, String, i64, String, i64)> = c
+            let row: Option<(String, String, i64, String, String, String, i64)> = c
                 .query_row(
-                    "SELECT user_id, email_enc, email_verified, identity_pub_enc, created_at
+                    "SELECT user_id, email_enc, email_verified, identity_pub_enc, display_name_enc, avatar_color, created_at
                      FROM users WHERE email_hmac=?1",
                     params![hmac],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
                 )
                 .optional()?;
             match row {
-                Some((user_id, email_enc, verified, pub_enc, _ts)) => {
+                Some((user_id, email_enc, verified, pub_enc, name_enc, color, _ts)) => {
                     let email = cipher.decrypt_str(&email_enc).unwrap_or_default();
                     let identity_public = cipher
                         .decrypt_str(&pub_enc)
@@ -193,11 +225,22 @@ impl Database {
                             arr
                         })
                         .unwrap_or([0u8; 32]);
+                    let display_name = cipher
+                        .decrypt_str(&name_enc)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
+                    let avatar_color = if color.trim().is_empty() {
+                        "#5b8cff".to_string()
+                    } else {
+                        color
+                    };
                     Ok(Some(UserRecord {
                         user_id,
                         email,
                         email_verified: verified != 0,
                         identity_public,
+                        display_name,
+                        avatar_color,
                         created_at: Instant::now(),
                     }))
                 }
@@ -212,16 +255,16 @@ impl Database {
         let cipher = self.cipher.clone();
         let user_id = user_id.to_string();
         self.with_conn(move |c| {
-            let row: Option<(String, String, i64, String, i64)> = c
+            let row: Option<(String, String, i64, String, String, String, i64)> = c
                 .query_row(
-                    "SELECT user_id, email_enc, email_verified, identity_pub_enc, created_at
+                    "SELECT user_id, email_enc, email_verified, identity_pub_enc, display_name_enc, avatar_color, created_at
                      FROM users WHERE user_id=?1",
                     params![user_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
                 )
                 .optional()?;
             match row {
-                Some((user_id, email_enc, verified, pub_enc, _ts)) => {
+                Some((user_id, email_enc, verified, pub_enc, name_enc, color, _ts)) => {
                     let email = cipher.decrypt_str(&email_enc).unwrap_or_default();
                     let identity_public = cipher
                         .decrypt_str(&pub_enc)
@@ -232,11 +275,22 @@ impl Database {
                             arr
                         })
                         .unwrap_or([0u8; 32]);
+                    let display_name = cipher
+                        .decrypt_str(&name_enc)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
+                    let avatar_color = if color.trim().is_empty() {
+                        "#5b8cff".to_string()
+                    } else {
+                        color
+                    };
                     Ok(Some(UserRecord {
                         user_id,
                         email,
                         email_verified: verified != 0,
                         identity_public,
+                        display_name,
+                        avatar_color,
                         created_at: Instant::now(),
                     }))
                 }
@@ -392,6 +446,304 @@ impl Database {
                 out.push(r?);
             }
             Ok(out)
+        })
+        .await
+    }
+
+    /// List ids of users to whom `user_id` has sent a pending request that
+    /// has NOT yet been accepted (still awaiting).
+    pub async fn list_sent(&self, user_id: &str) -> Result<Vec<String>, String> {
+        let user_id = user_id.to_string();
+        self.with_conn(move |c| {
+            // A sent request is still pending if no friendship exists for that pair.
+            let mut stmt = c.prepare(
+                "SELECT fr.recipient_id
+                 FROM friend_requests fr
+                 WHERE fr.requester_id=?1
+                   AND NOT EXISTS (
+                     SELECT 1 FROM friendships f
+                     WHERE (f.user_a=fr.requester_id AND f.user_b=fr.recipient_id)
+                        OR (f.user_a=fr.recipient_id AND f.user_b=fr.requester_id)
+                   )",
+            )?;
+            let rows = stmt.query_map(params![user_id], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Remove an accepted friendship (undirected). Returns whether one existed.
+    pub async fn remove_friend(&self, a: &str, b: &str) -> Result<bool, String> {
+        let (a, b) = sorted_pair(a, b);
+        self.with_conn(move |c| {
+            let n = c.execute(
+                "DELETE FROM friendships WHERE user_a=?1 AND user_b=?2",
+                params![a, b],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    /// Relationship status between two users.
+    /// Returns one of: "none", "requested_by_me", "requested_by_them", "friends".
+    pub async fn relationship(&self, a: &str, b: &str) -> Result<String, String> {
+        if a == b {
+            return Ok("self".into());
+        }
+        if self.are_friends(a, b).await? {
+            return Ok("friends".into());
+        }
+        if self.has_pending_request(a, b).await? {
+            return Ok("requested_by_me".into());
+        }
+        if self.has_pending_request(b, a).await? {
+            return Ok("requested_by_them".into());
+        }
+        Ok("none".into())
+    }
+
+    // ---- user search ----
+
+    /// Search for registered, verified users matching a query string.
+    ///
+    /// The query is matched against the decrypted email and display name.
+    /// Users who are already friends or have a pending request with the
+    /// caller are excluded so search only surfaces NEW contacts. Returns
+    /// up to `limit` results with non-sensitive public profile data.
+    pub async fn search_users(
+        &self,
+        query: &str,
+        exclude_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserRecord>, String> {
+        let cipher = self.cipher.clone();
+        let q = query.trim().to_lowercase();
+        let exclude_id = exclude_id.to_string();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_conn(move |c| {
+            // Fetch all verified users (small dataset), then filter in Rust
+            // because email/display_name are encrypted at rest and cannot be
+            // matched with SQL LIKE. This is intentional for privacy.
+            let mut stmt = c.prepare(
+                "SELECT user_id, email_enc, identity_pub_enc, display_name_enc, avatar_color
+                 FROM users WHERE email_verified=1",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            let mut out: Vec<UserRecord> = Vec::new();
+            for row in rows {
+                let (user_id, email_enc, pub_enc, name_enc, color) = row?;
+                if user_id == exclude_id {
+                    continue;
+                }
+                let email = cipher.decrypt_str(&email_enc).unwrap_or_default();
+                let identity_public = cipher
+                    .decrypt_str(&pub_enc)
+                    .map(|h| crate::crypto::hex_decode(&h))
+                    .map(|v| {
+                        let mut arr = [0u8; 32];
+                        arr.copy_from_slice(&v);
+                        arr
+                    })
+                    .unwrap_or([0u8; 32]);
+                let display_name = cipher
+                    .decrypt_str(&name_enc.as_deref().unwrap_or(""))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
+                let avatar_color = color
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "#5b8cff".to_string());
+
+                // Match query against email or display name (case-insensitive).
+                if !email.to_lowercase().contains(&q)
+                    && !display_name.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                // Exclude users already friends or with a pending request.
+                let (a, b) = sorted_pair(&exclude_id, &user_id);
+                let is_friend = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM friendships WHERE user_a=?1 AND user_b=?2",
+                        params![a, b],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0)
+                    > 0;
+                let has_req = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM friend_requests WHERE (requester_id=?1 AND recipient_id=?2) OR (requester_id=?2 AND recipient_id=?1)",
+                        params![exclude_id, user_id],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0)
+                    > 0;
+                if is_friend || has_req {
+                    continue;
+                }
+                out.push(UserRecord {
+                    user_id,
+                    email,
+                    email_verified: true,
+                    identity_public,
+                    display_name,
+                    avatar_color,
+                    created_at: Instant::now(),
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    // ---- invite tokens ----
+
+    /// Create a shareable invite token for `creator_id`. The token encodes
+    /// the creator's identity so a recipient can send them a friend request
+    /// via a direct link (no need to know the email).
+    pub async fn create_invite(
+        &self,
+        creator_id: &str,
+        token: &str,
+        ttl_secs: i64,
+    ) -> Result<(), String> {
+        let creator_id = creator_id.to_string();
+        let token = token.to_string();
+        let now = now();
+        self.with_conn(move |c| {
+            c.execute(
+                "INSERT INTO invite_tokens (token, creator_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+                params![token, creator_id, now, now + ttl_secs],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Look up an invite token. Returns the creator's user_id and whether the
+    /// token is still valid (not expired, not used).
+    pub async fn get_invite(
+        &self,
+        token: &str,
+    ) -> Result<Option<(String, bool)>, String> {
+        let token = token.to_string();
+        self.with_conn(move |c| {
+            let row: Option<(String, i64)> = c
+                .query_row(
+                    "SELECT creator_id, expires_at FROM invite_tokens WHERE token=?1",
+                    params![token],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((creator_id, expires_at)) => {
+                    let valid = expires_at > now() && !c
+                        .query_row(
+                            "SELECT used_by FROM invite_tokens WHERE token=?1 AND used_by IS NOT NULL",
+                            params![token],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?
+                        .is_some();
+                    Ok(Some((creator_id, valid)))
+                }
+                None => Ok(None),
+            }
+        })
+        .await
+    }
+
+    /// Mark an invite token as used by `user_id` (one-time use).
+    pub async fn consume_invite(&self, token: &str, user_id: &str) -> Result<bool, String> {
+        let token = token.to_string();
+        let user_id = user_id.to_string();
+        self.with_conn(move |c| {
+            let n = c.execute(
+                "UPDATE invite_tokens SET used_by=?1 WHERE token=?2 AND used_by IS NULL",
+                params![user_id, token],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    /// List the inviter's public profile for a token (for the invite page).
+    pub async fn get_invite_profile(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, String> {
+        let token = token.to_string();
+        let cipher = self.cipher.clone();
+        self.with_conn(move |c| {
+            let creator_id: Option<String> = c
+                .query_row(
+                    "SELECT creator_id FROM invite_tokens WHERE token=?1",
+                    params![token],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let creator_id = match creator_id {
+                Some(id) => id,
+                None => return Ok(None),
+            };
+            let row: Option<(String, String, i64, String, String, String, i64)> = c
+                .query_row(
+                    "SELECT user_id, email_enc, email_verified, identity_pub_enc, display_name_enc, avatar_color, created_at
+                     FROM users WHERE user_id=?1",
+                    params![creator_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                )
+                .optional()?;
+            match row {
+                Some((user_id, email_enc, verified, pub_enc, name_enc, color, _ts)) => {
+                    let email = cipher.decrypt_str(&email_enc).unwrap_or_default();
+                    let identity_public = cipher
+                        .decrypt_str(&pub_enc)
+                        .map(|h| crate::crypto::hex_decode(&h))
+                        .map(|v| {
+                            let mut arr = [0u8; 32];
+                            arr.copy_from_slice(&v);
+                            arr
+                        })
+                        .unwrap_or([0u8; 32]);
+                    let display_name = cipher
+                        .decrypt_str(&name_enc)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
+                    let avatar_color = if color.trim().is_empty() {
+                        "#5b8cff".to_string()
+                    } else {
+                        color
+                    };
+                    Ok(Some(UserRecord {
+                        user_id,
+                        email,
+                        email_verified: verified != 0,
+                        identity_public,
+                        display_name,
+                        avatar_color,
+                        created_at: Instant::now(),
+                    }))
+                }
+                None => Ok(None),
+            }
         })
         .await
     }
